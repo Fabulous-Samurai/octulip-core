@@ -40,7 +40,17 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libduckdb-dev libgtest-dev
+          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
+
+      - name: Install DuckDB
+        run: |
+          curl -fsSL -o /tmp/libduckdb.zip \
+            https://github.com/duckdb/duckdb/releases/latest/download/libduckdb-linux-amd64.zip
+          sudo unzip -o /tmp/libduckdb.zip -d /tmp/duckdb
+          sudo cp /tmp/duckdb/duckdb.h /tmp/duckdb/duckdb.hpp /usr/local/include/
+          sudo cp /tmp/duckdb/libduckdb.so /usr/local/lib/
+          sudo ldconfig
+          rm -rf /tmp/libduckdb.zip /tmp/duckdb
 
       - name: Configure
         shell: bash
@@ -77,7 +87,17 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libduckdb-dev libgtest-dev
+          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
+
+      - name: Install DuckDB
+        run: |
+          curl -fsSL -o /tmp/libduckdb.zip \
+            https://github.com/duckdb/duckdb/releases/latest/download/libduckdb-linux-amd64.zip
+          sudo unzip -o /tmp/libduckdb.zip -d /tmp/duckdb
+          sudo cp /tmp/duckdb/duckdb.h /tmp/duckdb/duckdb.hpp /usr/local/include/
+          sudo cp /tmp/duckdb/libduckdb.so /usr/local/lib/
+          sudo ldconfig
+          rm -rf /tmp/libduckdb.zip /tmp/duckdb
 
       - name: Configure
         shell: bash
