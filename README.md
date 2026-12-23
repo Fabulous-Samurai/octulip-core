@@ -1,0 +1,340 @@
+# Octulip Core
+
+[![Octulip CI](https://github.com/Fabulous-Samurai/octulip/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Fabulous-Samurai/octulip/actions/workflows/ci.yml)
+[![C++26](https://img.shields.io/badge/C%2B%2B-26-blue.svg)](#quick-start-c--coreruntimeengine--c-api)
+[![Sanitizers](https://img.shields.io/badge/sanitizers-ASan%20%7C%20UBSan%20%7C%20TSan-brightgreen.svg)](#cross-platform-sanitizer-matrix)
+
+**Sub-microsecond deterministic latency. Model-checker-verified concurrency. One library: memory supervisor + work-stealing + ECS + zero-stall DuckDB telemetry + HFT LOB & Flight Telemetry.**
+
+Octulip is a niche systems core, userspace runtime supervisor, and deterministic execution engine built on modern **C++26**, targeting sub-microsecond tail latency and OS-isolated throughput. Designed for **Autonomous Robotics / HIL Simulation, Real-Time DSP, Game Engines, HFT, and Edge-AI Runtimes**.
+
+> **Philosophy:** You shouldn't have to wire a dozen libraries together and optimize them yourself. One clean API — with provable latency budgets, formal verification, and reproducible tests. Every claim below is backed by a measurement or a proof.
+
+---
+
+## Why Octulip?
+
+* **Tulip Memory Architecture (TMA) & OS-Isolated Arena:** 8 Octahedral Tulip pools (3-regular graph, diameter = 3, triple buffering) with `alignas(64)` L1 isolation eliminate false sharing and cross-core L3 contention. In `CoreRuntimeEngine`, all Tulip petals and slab banks live inside a single `VirtualLock` / `mlock`-pinned, pre-faulted arena (**2432 KB** default, zero steady-state OS heap allocation).
+* **Tiered Memory Planes (`Hot` / `Cold` / `Frozen`):** Zero-alloc hot petals (`TMA` / `PetalSlabView`), epoch-scoped `ColdArena` / `BufferShieldArena`, and write-once `READ_ONLY` (`VirtualProtect` / `mprotect(PROT_READ)`) `FrozenArena` — verified clean under strict **ASan + UBSan** and **TSan**.
+* **Zero-Fragmentation `PetalSlabView<T>`:** Packs small fixed-size POD payloads (64 B – 256 B) into 64B-aligned 16 KB petals, raising memory utilization from **0.39% to 99.61%** at **0.82 ns/item** amortized overhead.
+* **Genuinely Lock-Free Job Dispatch:** No `std::mutex` on the execution path. Submit runs on a Vyukov bounded MPMC ring, worker ownership runs on a TLA+-verified Chase-Lev deque, and theft uses rotating offsets with `IdlePolicy::Adaptive` (zero OS `yield()` / `sleep_for()` wakeups on the hot path).
+* **Determinism-First Design & Topology-Aware RT Guard:** Workers spawn on topology-aware physical cores (`GetSystemCpuSetInformation` / `OCTULIP_CPU_AUTO` skips SMT siblings, isolates cold telemetry onto LPE/E-cores, and locks hot loops onto P-cores). RT Guard diagnoses true CPU frequency via `clock-ovh` (`RDTSCP+LFENCE`) rather than misleading OS power APIs.
+* **Zero-Stall DuckDB Telemetry & `FlightTelemetry` Extension:** Hot-path RAM activity, steal ratios, Sentinel isolations, and p99 latencies flow through a `std::atomic`-free, 64B POD `SpscRing` into an isolated low-priority DuckDB thread (`threads=1`, `duckdb_appender`). Measured hot-path push cost: **p50 = 31.3 ns / p99 = 38.6 ns**, zero stalls. Optional `octulip-ext-flight-telemetry` (`OFF` by default) adds a crash-safe `FlightRecorder` and POSIX `write` `CrashDumper`.
+* **Hardware SIMD (Google Highway) & Archetype ECS:** Platform-independent AVX2/FMA/AES-NI vectorization (**1,806 M entity/s** Vec3 normalization; **30.8 ns/pkt** `HardenedCodec`) and zero-copy dense-arena ECS dispatch.
+
+---
+
+## Design Philosophy: The Brain, Not a Replacement Muscle
+
+General-purpose allocators like `mimalloc`, `jemalloc`, and `tcmalloc` provide the **muscle** for arbitrary, dynamic memory management. **Octulip provides the deterministic brain on top**:
+
+* **Hot (`TMA` / `PetalSlabView`):** Fixed-size, zero-allocation, `VirtualLock`/`mlock`-pinned memory with core-isolated `SpscRing` handoffs for sub-microsecond hot paths.
+* **Cold (`ColdArena` / `BufferShieldArena`):** Fast epoch/scene-scoped bump arenas with bulk `reset()`.
+* **Frozen (`FrozenArena`):** Write-once, `READ_ONLY` (`VirtualProtect`/`mprotect`) storage for static tables, configs, and model weights.
+* **Explicit Fallback:** Workloads outside the deterministic envelope cleanly delegate to upstream allocators (`mimalloc`/default) without compromising hot-path guarantees.
+
+### Non-Goals
+Octulip is **not** a general-purpose `malloc` replacement. It does not compete on arbitrary-size, unpredictable-lifetime heap fragmentation workloads.
+
+### Early Access Evaluation
+I am offering **14-day evaluation licenses** for the commercial extensions (`octulip-robotics`, `octulip-hft`, `octulip-ai`) to the first **100 engineers/teams** who reach out via email with their target use case and platform (CPU/OS).
+
+---
+
+## Measured Performance (v2.0.x – v2.3.0+)
+
+**Platform & Methodology:** Intel Core Ultra 7 255U (Arrow Lake-U hybrid: P-cores + E-cores + LPE-cores, TSC = 3.264 GHz), Windows 11 bare-metal, Clang 23.1.5 (`-std=c++26 -O3 -march=native`). Timing: serialized `RDTSCP + LFENCE` (cycle-based, `DoNotOptimize` barriers); hardware microarchitectural counters collected via **Intel VTune Profiler 2026.2 (`uarch-exploration`)**.
+
+### 1. Industry Micro-Benchmark Comparison (1M Iterations, Cross-Core)
+
+| Workload Suite | Implementation / Library | p50 (ns) | p99 (ns) | p99.9 (ns) | p99.99 (ns) | RSS (KB) | p99.9 Speedup |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **1. 16 KB Handoff** | **Octulip TMA PetalSwap** | **22.7** | **23.6** | **29.1** | **182.3** | **14,700** | **1.0× (Baseline)** |
+| | `mimalloc v3.7.2` (Cross-Core) | 92.5 | 379.3 | 491.1 | 5,217.6 | 16,388 | 16.9× slower |
+| | `malloc + memcpy` (Cross-Core) | 512.0 | 749.1 | 1,178.0 | 12,106.6 | 16,988 | 40.5× slower |
+| | `std::pmr::synchronized_pool` | 1,407.8 | 14,300.2 | 29,016.6 | 164,648.7 | 18,236 | 997.1× slower |
+| **2. Task Dispatch** | **Octulip Lock-Free Ring** | **34.0** | **41.1** | **46.6** | **76.3** | **16,988** | **1.0× (Baseline)** |
+| | `moodycamel::ConcurrentQueue v1.0.5` | 67.7 | 157.5 | 240.5 | 443.9 | 17,800 | 5.2× slower |
+| | `std::mutex + std::deque` | 42.9 | 9,596.7 | 14,016.2 | 20,298.8 | 17,268 | 300.8× slower |
+| **3. Telemetry Push** | **Octulip 64B SpscRing (Zero-Stall)** | **265.3** | **425.3** | **468.1** | **3,724.0** | **17,268** | **1.0× (Baseline)** |
+| | `spdlog v1.17.0` (Async Overrun) | 230.1 | 5,471.3 | 9,282.4 | 37,830.2 | 17,388 | 19.8× slower |
+
+### 2. Real DeepMind MuJoCo 4.1.0 Closed-Loop Evaluation (`Humanoid`, `nq=28, nv=27, nu=21`)
+
+End-to-end Physics (`mj_step`) → PD Control → Telemetry pipeline over **50,000 steps** (+ 10,000 warmup, uniform `MAX_INFLIGHT=24` backpressure across all stacks):
+
+| Full Software Stack | kSteps/s | p50 (ns) | p99 (ns) | p99.9 (ns) | p99.99 (ns) | >5 µs Misses | RSS (KB) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Octulip FullStack (TMA + Ring + 64B)** | **36.5** | **127.1** | **181.7** | **2,665.5** | **20,032.6** | **19 (0.04%)** | **11,792** |
+| Industry Best (`mimalloc + moodycamel + spdlog`) | 36.7 | 235.6 | 486.2 | 5,900.2 | 32,291.7 | 55 (0.11%) | 11,796 |
+| STD Pool (`std::pmr + moodycamel + spdlog`) | 36.1 | 225.2 | 476.1 | 6,599.4 | 135,962.9 | 61 (0.12%) | 11,932 |
+| Legacy (`malloc + std::mutex + spdlog`) | 35.4 | 596.5 | 8,452.7 | 21,745.8 | 118,554.5 | 1,365 (2.73%) | 11,960 |
+
+* **Isolated P-Core Intel VTune TMAM Validation (100,000 MuJoCo Steps):** Compared against `mimalloc + moodycamel + spdlog`, Octulip reduces cross-core **L3 Bound contention by 7.0×** (`2.1% → 0.3%`), cuts **Bad Speculation by 4.82×** (`5.3% → 1.1%`), executes **8.9% fewer retired instructions** on P-cores (`28.58B` vs. `31.38B`), and eliminates E-core background leakage (`0.08%` vs. `9.01%`).
+
+### 3. HFT Limit Order Book: Dense Full-Stack A/B & Sparse `Bitmap2L` (200,000 Orders)
+
+Evaluated with `OctulipLobT<bool UseBitmap2L>` (`Linear` default vs. 2-level 64-bit `tzcntq`/`lzcntq` bitmap) on `Core 1` (hot) + `Core 12` (cold) with exact differential matching across all stacks (`Dense: 64757/36354`, `Sparse: 63186/37073`):
+
+**A. Full-Stack Dense Pipeline (`octulip_hft_lob_bench.cpp`, `normal(0, 12)`):**
+
+| Stack (Dense `normal(0, 12)`) | p50 (ns) | p99 (ns) | p99.9 (ns) | p99.99 (ns) | max (ns) | M_ord/s | RSS (KB) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`Octulip_LOB_FullStack` (`Linear`)** | **249.1** | **421.6** | **626.2** | **2,027.3** | **12,528.7** | **5.44** | 30,332 |
+| `Octulip_LOB_Bitmap2L` (`tzcntq`/`lzcntq`) | 262.3 | 436.0 | 925.6 | 8,671.4 | 23,797.7 | 3.64 | 30,340 |
+| `Baseline_mimalloc_SpscRing` | 258.6 | 556.1 | 1,475.2 | 19,814.4 | 108,878.1 | 3.47 | 24,112 |
+| `Baseline_mimalloc_Quill` (4,800 drop) | 99.3 | 1,687.5 | 2,358.5 | 31,287.1 | 537,802.6 | 2.82 | 34,028 |
+| `StdLib_LOB_O1Cancel` | 264.1 | 716.9 | 1,522.4 | 27,248.7 | 143,926.6 | 3.08 | 34,996 |
+| `ModernCpp_mimalloc_spdlog` | 455.6 | 3,687.0 | 11,729.7 | 76,227.6 | 622,946.5 | 1.43 | 34,152 |
+| `Legacy_malloc_mutex_spdlog` | 324.1 | 4,168.6 | 15,624.1 | 59,125.3 | 539,166.0 | 1.56 | 35,092 |
+
+**B. Isolated Sparse vs. Dense Regime (`octulip_sparse_lob_bench.cpp`, `PRICE_LEVELS = 2048`):**
+
+| Regime | Variant | p50 (ns) | p99 (ns) | p99.9 (ns) | p99.99 (ns) | max (ns) | M_ord/s |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dense (`σ=12`) | `Linear` | 93.8 | 205.3 | 323.8 | 1,064.7 | 11,439.5 | 13.51 |
+| Dense (`σ=12`) | `Bitmap2L` | **32.2** | **162.4** | **286.5** | **391.2** | **4,716.0** | **26.42** |
+| Sparse (`±300..900`) | `Linear` | 106.9 | 1,160.2 | 1,864.3 | 5,434.5 | 45,823.4 | 6.04 |
+| Sparse (`±300..900`) | `Bitmap2L` | **33.4** | **184.1** | **311.6** | **1,033.7** | **18,081.7** | **24.19** |
+
+* **Decision Gate:** Because `Bitmap2L` adds `+73` instructions / `+12` branches (`267` vs. `340` insns, `35` vs. `47` `j*`, `0` `callq`, `8` `tzcnt/lzcnt`) on the dense full stack, **`OctulipLobT<false>` (`Linear`)** remains the default dense path, while **`OctulipLobT<true>` (`Bitmap2L`)** is exposed as a compile-time opt-in policy delivering **4.00× throughput** and **5.98× lower `p99.9`** on sparse books.
+
+### 4. Internal Component & SIMD Benchmarks
+
+| Component | p50 | p99 | Throughput / Notes |
+| :--- | ---: | ---: | :--- |
+| **Ping-Pong Allocator — clear (`swap_banks()`)** | 62.5 ns | 65.3–74.4 ns | Default multi-consumer contract |
+| **Ping-Pong Allocator — no-clear (`swap_banks(false)`)** | 28.8 ns | 30.0–30.9 ns | Single-consumer pattern; ~2.2× faster |
+| **PetalSlabView\<T\> (64B / 128B / 256B)** | — | — | **99.61% / 99.22% / 98.44%** utilization (**0.82–2.65 ns/item**) |
+| **DuckDB Async Telemetry (`push_sample`)** | 31.3 ns | 38.6 ns | 64B POD SPSC ring → `duckdb_appender` (0 stalls) |
+| **HardenedCodec (AES-NI mask + tag)** | 30.8–47.2 ns | 49.6–52.7 ns | Hot-path masking layer |
+| **Contextual Bandit `choose` (`k=8, d=16`)** | 141.9 ns | 148.9 ns | 16 KB L1-resident, deterministic |
+| **Idle dispatch RTT (`submit → execute`)** | 418.5 ns | 773.0 ns | 8 workers, ping-pong |
+| **Engine throughput (uninstrumented, 1M tasks)** | — | — | **9.87–9.95 M tasks/s**, 0 lost / 0 duplicated |
+| **Highway `NormalizeVec3SOA` (1M entities)** | — | — | **1,806 M entity/s** (0.55 ns/entity) |
+
+### 5. Zero-Overhead Tracy Profiler E2E & Windows Userspace Max-Perf
+
+> [!IMPORTANT]
+> When `OCTULIP_ENABLE_TRACY=OFF` (the default), every macro in `include/telemetry/octulip_trace.h` compiles away to `((void)0)` — zero runtime or binary overhead.
+
+Evaluated with `examples/octulip_tracy_e2e_demo.cpp` across two isolated threads (`Octulip::HotCore` pinned to **P-core 2** with `THREAD_PRIORITY_TIME_CRITICAL` vs. `Octulip::ECoreTelemetry` pinned to **E-core 12** with `THREAD_PRIORITY_BELOW_NORMAL`), comparing default Windows pacing against userspace max-perf tuning (`timeBeginPeriod(1)` + `HIGH_PRIORITY_CLASS` + `--warmup-frames=200` + `--delay-ms=0`):
+
+| Zone (`tracy-csvexport`) | Default `mean / min` | Max-Perf `mean / min` | Default `max / std` | Max-Perf `max / std` | Speedup (Mean / Tail) |
+| :--- | ---: | ---: | ---: | ---: | :---: |
+| **`LOB::MatchBatch`** | 1,845 / 543 ns | **549 / 417 ns** | 111,565 / 3,626.5 ns | **6,459 / 271.3 ns** | **3.36× / 17.27×** |
+| **`PetalSlab::Allocate`** | 1,235 / 162 ns | **109 / 42 ns** | 143,590 / 4,772.2 ns | **11,051 / 377.9 ns** | **11.33× / 12.99×** |
+| **`BufferShield::RotateOrGuard`** | 566 / 106 ns | **113 / 24 ns** | 52,869 / 1,808.8 ns | **6,371 / 200.0 ns** | **5.01× / 8.30×** |
+| **`Telemetry::PushSnapshot`** | 472 / 91 ns | **234 / 68 ns** | 22,452 / 1,078.4 ns | **15,469 / 658.3 ns** | **2.02× / 1.45×** |
+
+<details>
+<summary><strong>Reproduce Tracy E2E &amp; Export CSV</strong></summary>
+
+```powershell
+# Build with Tracy enabled (on-demand, localhost-only)
+cmake -S . -B build-tracy -DCMAKE_BUILD_TYPE=Release -DOCTULIP_ENABLE_TRACY=ON -DFETCHCONTENT_SOURCE_DIR_TRACY="C:/octulip/tools/tracy-src/tracy-0.11.1"
+cmake --build build-tracy --target octulip_tracy_e2e_demo -j2
+
+# Run (connect tracy-profiler.exe to 127.0.0.1 first)
+.\build-tracy\octulip_tracy_e2e_demo.exe --frames=2000 --warmup-frames=200 --delay-ms=0 --spin-us=50
+.\tools\tracy\tracy-csvexport.exe C:\octulip\tools\trace.tracy > C:\octulip\traces\octulip_zones_maxperf.csv
+```
+
+</details>
+
+---
+
+## Core Architecture & Open-Core Modularity
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/architecture-light.svg">
+  <img alt="Octulip Core Architecture" src="docs/architecture-light.svg">
+</picture>
+
+> Source: [`docs/architecture.d2`](docs/architecture.d2) — regenerated via `d2 --theme=200` (dark) / `--theme=0` (light). A hand-drawn presentation variant is available at [`docs/architecture-sketch.svg`](docs/architecture-sketch.svg).
+
+<details>
+<summary><strong>Additional Architecture Diagrams (TieredMemory &amp; LOB Policy Gate)</strong></summary>
+
+**Tiered Memory Planes (`Hot` / `Cold` / `Frozen`)**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/tiered_memory-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/tiered_memory-light.svg">
+  <img alt="Octulip Tiered Memory Planes" src="docs/tiered_memory-light.svg">
+</picture>
+
+*Sources: [`docs/tiered_memory.d2`](docs/tiered_memory.d2) · [`docs/tiered_memory-sketch.svg`](docs/tiered_memory-sketch.svg) · [`docs/tiered_memory.excalidraw`](docs/tiered_memory.excalidraw)*
+
+**HFT LOB Compile-Time Policy Gate (`Linear` vs. `Bitmap2L`)**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/lob_decision-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/lob_decision-light.svg">
+  <img alt="Octulip LOB Decision Gate" src="docs/lob_decision-light.svg">
+</picture>
+
+*Sources: [`docs/lob_decision.d2`](docs/lob_decision.d2) · [`docs/lob_decision-sketch.svg`](docs/lob_decision-sketch.svg) · [`docs/lob_decision.excalidraw`](docs/lob_decision.excalidraw)*
+
+</details>
+
+> [!NOTE]
+> All cross-plane handoffs use fixed-size 64B POD snapshots over lock-free `SpscRing` buffers — background analytics, DuckDB flushes, and Tracy telemetry never block or allocate on the hot path.
+
+* **Hot Plane (Userspace Deterministic):** `PinnedMemoryArena` (`VirtualLock` / `mlock` + pre-fault) → `OctahedralMemorySupervisor` (`initialize_in_arena`) → `PetalSlabView<T>` → `WorkStealingRuntime` (`IdlePolicy::Adaptive`, topology-pinned) → `SentinelTCell` (TLA+-verified anomaly isolation + mitosis).
+* **Cold / Analytics Plane:** Isolated core (`THREAD_PRIORITY_BELOW_NORMAL`, LPE/E-core pinned) running `DuckDBTelemetryBridge` (`SET threads TO 1`, `duckdb_appender`), `ColdArena`/`FrozenArena`, and modular cold-core decision extensions (`LinUcbBandit`).
+* **Optional Extension (`octulip-ext-flight-telemetry`):** Disabled by default (`OCTULIP_EXT_FLIGHT_TELEMETRY=OFF`), adding crash-safe `FlightRecorder` and signal-safe POSIX `write` `CrashDumper` without modifying `octulip-core`.
+
+| Edition / Layer | Included Modules | Target Use Case |
+| :--- | :--- | :--- |
+| **Octulip Core (Open-Source)** | `PinnedMemoryArena`, `OctahedralMemorySupervisor` (TMA), `PetalSlabView<T>`, `ColdArena`/`BufferShieldArena`/`FrozenArena`, Lock-Free MPMC/SPSC Rings, Work-Stealing Runtime, `SentinelTCell`, TLA+ Specs | Deterministic C++26 memory & concurrency backbone |
+| **Octulip Extensions / Pro** | `octulip-ext-flight-telemetry` (`FlightRecorder` + `CrashDumper`), Cold-Core `LinUcbBandit`, DuckDB Zero-Stall Flight Recorder SQL SDK, `OctulipLobT<true>` (`Bitmap2L` sparse policy) | Always-on production flight recorder, HIL stress-testing, HFT & Edge-AI |
+
+---
+
+## Formal Verification & Cross-Platform Sanitizer Validation
+
+### Cross-Platform Sanitizer Matrix (`TieredMemory` + `FlightTelemetry`)
+
+Global `operator new` / `operator delete` 0-alloc test hooks are guarded with `#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__) && !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)` so the exact same repository test files run under strict sanitizers on Linux and with active 0-alloc assertions on Windows:
+
+| Environment / Run | `TieredMemory` | `FlightTelemetry` | Time | `exitCode` | Result |
+| :--- | :---: | :---: | ---: | :---: | :---: |
+| Windows (`ctest`, sanitizers off, 0-alloc active) | 5/5 PASS | 5/5 PASS | 0.04 s | 0 | ✅ clean |
+| WSL2 Debian Clang 19.1.7 `ASan+UBSan` (strict, no flags) | 5/5 PASS | 5/5 PASS | 6 ms | 0 | ✅ 0 errors / 0 UB |
+| WSL2 Debian Clang 19.1.7 `TSan` (`-fsanitize=thread`) | 5/5 PASS | 5/5 PASS | 7 ms | 0 | ✅ 0 data races |
+
+### TLA+ / TLC2 Model Checking (`specs/`)
+
+| Model | Verified Contract | States / Depth | Result |
+| :--- | :--- | ---: | :---: |
+| `OctulipSupervisor` | `PhaseValid`, `ReaderFreezesBank`, `Backpressure` | Exhaustive BFS | ✅ clean |
+| `OctulipProtocol` | `InOrderDelivery`, `DeliveryIsPrefix`, `WindowBound` | Exhaustive BFS | ✅ clean |
+| `FractalPingPong` | `Capacity`, `NoOverRead`, `InactiveClean` | Exhaustive BFS | ✅ clean |
+| `AtomicOrbitModel_Full` | **Safety:** `UniquePetalOwnership`, `NoBlindIsolation`<br>**Liveness (`WF_vars`):** `MitosisCleansPoison` (3 branches) | 46,297 states<br>(10,800 distinct, d=26) | ✅ clean |
+| `HannibalBarca` | `Isolation` + `EventuallyHeals` (liveness) | Exhaustive BFS | ✅ clean |
+| `ChaseLevDeque` (post-fix) | `UniqueHandover` | Exhaustive BFS | ✅ clean |
+| `ChaseLevBuggy` (deliberately broken) | `UniqueHandover` VIOLATED | Counterexample | ❌ caught |
+
+### Industrial Validation Suite (`tests/test_octulip_industrial_suite.cpp`)
+
+1. `ZeroHeapAllocationOnHotPath`: Global `operator new` hook proves **0 heap allocations** on the hot execution and telemetry path.
+2. `DuckDBBackpressureExactAccounting`: `persisted + dropped == sent` under 10× ring saturation (zero silent drops).
+3. `SymphonyMmapBitExactEquivalenceAndCorruptionGuard`: Bit-exact tensor loading (`max_diff == 0.0f`) between RAM and `mmap` + corrupt header rejection.
+4. `RecurrentStateLivenessAndResetDeterminism`: Exact `reset_state()` reproducibility across recurrent state transitions.
+
+---
+
+## Quick Start (C++ — `CoreRuntimeEngine` + C-API)
+
+```cpp
+#include "octulip_c_api.h"
+#include <atomic>
+
+void my_task(void* arg, uint32_t worker_id) {
+    (void)worker_id;
+    static_cast<std::atomic<int>*>(arg)->fetch_add(1, std::memory_order_relaxed);
+}
+
+int main() {
+    if (!octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004")) return 1;
+
+    OctulipCoreEngineConfig cfg{};
+    cfg.initial_slab_banks_per_pool = 16;
+    cfg.enable_crash_protection     = 1;
+    cfg.enable_rt_guard             = 1;
+    cfg.boost_worker_priority       = 1;
+    cfg.idle_policy                 = 1; // Adaptive
+    cfg.duckdb_path                 = ":memory:";
+    cfg.duckdb_threads              = 1;
+
+    OctulipCoreEngineHandle engine = octulip_core_engine_create(&cfg);
+    std::atomic<int> counter{0};
+    for (int i = 0; i < 10000; ++i)
+        octulip_core_engine_submit(engine, my_task, &counter, UINT32_MAX);
+
+    octulip_core_engine_wait_idle(engine, 5'000'000'000ULL);
+    octulip_core_engine_record_epoch(engine, 0.85f, 0);
+
+    OctulipTelemetrySummary sum{};
+    octulip_core_engine_get_summary(engine, 100, &sum);
+    octulip_core_engine_destroy(engine);
+    return 0;
+}
+```
+
+### Autonomous Agent Workflow
+
+Autonomous agents follow [`AGENTS.md`](AGENTS.md) for hard engineering rules (zero-UB concurrency, release/acquire ordering, sanitizer hygiene) and WSL2 verification commands. Pending tasks in [`TASKS.md`](TASKS.md) are executed in isolated git worktrees by [`tools/agent_runner.ps1`](tools/agent_runner.ps1):
+
+```powershell
+.\tools\agent_runner.ps1 -MaxTasks 2 -Model "opencode/deepseek-v4.1-flash-free"
+```
+
+---
+
+## Reproducibility (Build, Benchmarks & Formal Proofs)
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+
+# Full test suite (`WCET` runs with `RUN_SERIAL TRUE` for jitter-free timing)
+ctest --test-dir build -j4 --output-on-failure
+
+# Individual key targets:
+.\build\test_IndustrialSuite.exe      # Zero-alloc, mmap bit-exact & DuckDB backpressure accounting
+.\build\test_CoreRuntimeDuckDB.exe    # VirtualLock arena + supervisor + DuckDB + Sentinel + LinUCB
+.\build\benchmark_wcet.exe            # WCET harness (RDTSCP+LFENCE + DuckDB push_sample gate)
+.\build\octulip_showcase.exe          # Full-stack end-to-end showcase
+
+# Industry sector comparison, MuJoCo 4.1.0, and HFT LOB (Dense A/B + Sparse Bitmap2L):
+cmake -B benchmarks/sector_branch/build -S benchmarks/sector_branch -DCMAKE_BUILD_TYPE=Release
+cmake --build benchmarks/sector_branch/build -j
+.\benchmarks\sector_branch\build\sector_bench.exe
+.\benchmarks\sector_branch\build\octulip_mujoco_bench.exe --steps=50000
+.\benchmarks\sector_branch\build\octulip_hft_lob_bench.exe
+.\benchmarks\sector_branch\build\octulip_sparse_lob_bench.exe
+
+# Formal verification (TLC2):
+java -cp specs/tla2tools.jar tlc2.TLC -workers auto -config specs/AtomicOrbitModel_Full.cfg specs/AtomicOrbitModel_Full.tla
+java -cp specs/tla2tools.jar tlc2.TLC -config specs/ChaseLev.cfg specs/ChaseLevDeque.tla
+```
+
+---
+
+## Known Limitations / Threats to Validity
+
+* **x86-64 TSO vs. ARM64:** All benchmarks, TSan runs, and formal-checked implementations were validated on x86-64 (Windows 11 / WSL2). Correctness relies on explicit `release`/`acquire` ordering, but ARM64's weaker memory model has not been hardware-validated; cross-architecture claims remain unverified until ARM64 CI runs.
+* **WSL2 + TSan vs. Bare-Metal:** Sanitizer validation runs under WSL2 Debian (Clang 19.1.7, `ASan+UBSan`/`TSan`), while latency figures come from Windows bare-metal runs. WSL2 virtualization and scheduling can mask or shift timing-sensitive races, so sanitizer cleanliness is not a substitute for bare-metal Linux/ARM64 stress testing.
+* **Benchmark Scope:** Numbers are single-machine, microbenchmark-scale results (Intel Arrow Lake-U, 1M–200K iterations, synthetic plus MuJoCo workloads) and should not be generalized to other CPUs, OS schedulers, or production tail distributions.
+
+---
+
+## Future Work & Roadmap
+
+* **Automated CI & CMake Portability (v2.4.0):** GitHub Actions matrix running Windows + Linux (ASan/UBSan/TSan) automatically, and aligning `CMakeLists.txt` minimum version with Debian CMake 3.31.6.
+* **Security & ABI Hardening (v2.4.0):** Ed25519 v2 licensing hardening and `IGpuInterop` C-ABI contract.
+* **Next-Generation Hybrid Neuro-Symbolic Engine (Mamba-3 0.4B + RWKV-7 0.4B & CPN):** Constant-memory recurrent architecture orchestrated via Colored Petri Nets (CPN) for formal token-level routing and resource-safe execution over Octulip's zero-allocation arena.
+* **Heterogeneous Accelerator & TPU Offload:** Extending Octulip's zero-copy petal handoff and asynchronous ring topology to support TPU execution pipelines alongside host CPU/SIMD workers.
+
+---
+
+## Version History
+
+* **v2.3.0+ — "Flight Telemetry, Sparse LOB A/B & Cross-Platform Sanitizers":** Added optional `octulip-ext-flight-telemetry` (`OFF` default, crash-safe `FlightRecorder` + POSIX `CrashDumper`); isolated `octulip_sparse_lob_bench.cpp` (`Bitmap2L` 4.00× throughput, 5.98× lower `p99.9` on sparse books) and full-stack `OctulipLobT<bool>` A/B decision gate (`Linear` kept default for dense); set `WCET` to `RUN_SERIAL TRUE` in CTest; guarded global `operator new/delete` test hooks (`+4` lines across 2 test files) and verified 0 errors / 0 UB / 0 data races under strict WSL2 Debian Clang 19.1.7 `ASan+UBSan` and `TSan`.
+* **v2.0.x — "Sector Validation, Real MuJoCo 4.1.0 & Formal Liveness":** Industry head-to-head benchmarks against `mimalloc v3.7.2`, `moodycamel::ConcurrentQueue v1.0.5`, and `spdlog v1.17.0`; real DeepMind MuJoCo 4.1.0 Humanoid closed-loop integration (181.7 ns p99, 2.89× fewer >5 µs misses); isolated P-core Intel VTune TMAM validation (7.0× lower L3 Bound); `PetalSlabView<T>` zero-fragmentation packing (99.61% utilization); full TLA+ Safety + Liveness proof (`AtomicOrbitModel_Full.tla`, 46,297 states, 0 errors); and `GetSystemCpuSetInformation` hybrid P/E/LPE topology discovery.
+* **v1.9.x — "Core Runtime & Zero-Stall DuckDB":** `CoreRuntimeEngine` (`VirtualLock` `PinnedMemoryArena` + arena-backed `OctahedralMemorySupervisor` + `SentinelTCell` + C-API export), zero-stall `DuckDBTelemetryBridge` (31.3 ns p50), `test_octulip_industrial_suite`, and early zero-copy `.symphony` mmap prototyping.
+* **v1.9.0 — "The Proof Sprint":** RT Guard (`clock-ovh` + JSON fingerprint), built-in `LinUcbBandit`, `wait_idle` contract, `CellularAllocator` double heap-overflow fix, WCET harness r6.3, TLA+ dual-model Chase-Lev proof.
+* **v1.8.0 — "The Determinism Sprint":** Cycle-based WCET gates, lock-free MPMC inbox, `IdlePolicy`, topology-aware runtime (`AUTO` / `SEQUENTIAL` / `CUSTOM`), real zero-copy ECS dispatch.
+
+---
+
+## Technical Reports & Related Research
+
+* E. Sevil, *Octulip Core Technical Report (v2)*, Dept. of Computer Engineering, Eskişehir Osmangazi University (ESOGÜ CENG), 2026 — [`octulip_core_esogu_v2.pdf`](octulip_core_esogu_v2.pdf).
+* E. Sevil, *"Octulip Addendum: Cross-Platform Sanitizer Guard Cleanup and ASan / UBSan / TSan Verification Report"*, Technical Report (TR/EN), Dept. of Computer Engineering, Eskişehir Osmangazi University (ESOGÜ CENG), 2026.
+* E. Sevil, *"Octulip Addendum: Sparse LOB 2-Level Bitmap Benchmark, Full-Stack A/B Test, and CTest Decision Report"*, Technical Report (TR/EN), Dept. of Computer Engineering, ESOGÜ CENG, 2026.
+* E. Sevil, *"Octulip: Tail-Latency Benchmarking Against Industry Standards, Real MuJoCo 4.1.0 Closed-Loop Simulation Evaluation, and TLA+ Liveness Verification"*, Technical Report, Dept. of Computer Engineering, ESOGÜ CENG, 2026.
+* E. Sevil, *"Microarchitectural Optimization of Generalized Markov Algorithms on Hybrid x86-64 Architectures"*, Systems & Microarchitecture Study (Intel Arrow Lake-U, AVX2, VTune TMAM), Dept. of Computer Engineering, ESOGÜ CENG, 2026.
+
+**Academic References:** Mike Acton (Data-Oriented Design), Martin Thompson (LMAX Mechanical Sympathy), Sander Mertens (Flecs ECS), Chase & Lev (2005), D. Vyukov (bounded MPMC, 2011), Leslie Lamport (TLA+), Kurt Jensen (Colored Petri Nets), Dao et al. (Mamba), Peng et al. (RWKV-7), Li et al. (LinUCB, 2010).

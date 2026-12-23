@@ -1,0 +1,67 @@
+#pragma once
+
+#include "../include/config.hpp"
+#include "../supervisor/memory_supervisor.hpp"
+#include <cstdint>
+
+namespace octulip::supervisor {
+
+// OS zamanlayicisina (sleep_for / yield) dusmeden deterministik spin-backoff.
+// WorkStealingRuntime::IdlePolicy::Adaptive ile ayni ilke: 64'te doyan rampa,
+// sifir syscall, sifir OS wakeup gecikmesi.
+class EpochGuard {
+    private:
+    static inline void backoff(uint32_t& pauses) noexcept {
+        for (uint32_t i = 0; i < pauses; ++i) {
+            octulip::core::cpu_relax();
+        }
+        if (pauses < 64u) {
+            pauses <<= 1;
+        }
+    }
+
+    public:
+    [[nodiscard]] static core::BankPayload* acquire_feed_lossless(
+        OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
+    {
+        uint32_t pauses = 1;
+        while (true) {
+            auto* slot = supervisor.grant_feed_slot(pool_id);
+            if (slot != nullptr) return slot;
+            backoff(pauses);
+        }
+    }
+
+    [[nodiscard]] static core::BankPayload* acquire_grain_lossless(
+        OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
+    {
+        uint32_t pauses = 1;
+        while (true) {
+            auto* slot = supervisor.grant_grain_slot(pool_id);
+            if (slot != nullptr) return slot;
+            backoff(pauses);
+        }
+    }
+
+    [[nodiscard]] static core::BankPayload* acquire_harvest_lossless(
+        OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
+    {
+        uint32_t pauses = 1;
+        while (true) {
+            auto* slot = supervisor.grant_harvest_slot(pool_id);
+            if (slot != nullptr) return slot;
+            backoff(pauses);
+        }
+    }
+
+    static void release_harvest_lossless(
+        OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
+    {
+        uint32_t pauses = 1;
+        while (!supervisor.release_harvest_slot(pool_id)) {
+            backoff(pauses);
+        }
+    }
+};
+
+} // namespace octulip::supervisor

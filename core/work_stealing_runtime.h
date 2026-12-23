@@ -1,0 +1,423 @@
+#pragma once
+
+#include "chase_lev_deque.h"
+#include "task.h"
+#include "profiler.hpp"
+#include "include/config.hpp" // octulip::core::cpu_relax — TEK TANIM BURADADIR.
+
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <thread>
+#include <vector>
+#include <cstdint>
+#include <cstddef>
+#include <stdexcept>
+
+#if defined(_WIN32)
+    #include "win_compat.h"   // windows.h + SDK/intrinsic uyum katmani
+#elif defined(__linux__)
+    #include <pthread.h>
+    #include <sched.h>
+#endif
+
+namespace octulip::core {
+
+struct RuntimeStats {
+    uint64_t total_tasks_executed{0};
+    uint64_t total_tasks_stolen{0};
+    uint64_t failed_steal_attempts{0};
+    uint32_t active_workers{0};
+};
+
+// ===========================================================================
+// IdlePolicy — worker bos kaldiginda ne yapsin? (v1.8.0 olcum dersleri)
+//   Hot      : sabit 8 pause/tur — dedicated core / HFT.
+//   Adaptive : zaman bazli grace (kGraceCycles ~100us) + 64'te doyan rampa.
+//              VARSAYILAN. Yield YOK (wakeup bandini uretmez).
+//   Eco      : 16 tur x 8 pause sonra yield — CPU dostu, wakeup bandı uretir.
+// ===========================================================================
+enum class IdlePolicy : uint8_t {
+    Hot,
+    Adaptive,
+    Eco
+};
+
+// ===========================================================================
+// BoundedMpmcRing — D. Vyukov bounded MPMC queue (2011).
+// v1.8.0: Inbox (mutex+std::queue yerine). Kilit yok, steady-state heap yok,
+// dolulukta dogal backpressure. v1.8.x: empty() eklendi (wait_idle icin).
+// ===========================================================================
+template <typename T>
+class BoundedMpmcRing {
+public:
+    explicit BoundedMpmcRing(size_t capacity)
+        : mask_(capacity - 1),
+          cells_(std::make_unique<Cell[]>(capacity)) {
+        if (capacity == 0 || (capacity & (capacity - 1)) != 0) {
+            throw std::invalid_argument("Ring capacity must be a power of 2");
+        }
+        for (size_t i = 0; i < capacity; ++i) {
+            cells_[i].seq.store(static_cast<int64_t>(i), std::memory_order_relaxed);
+        }
+    }
+
+    BoundedMpmcRing(const BoundedMpmcRing&)            = delete;
+    BoundedMpmcRing& operator=(const BoundedMpmcRing&) = delete;
+
+    bool push(const T& value) noexcept {
+        int64_t pos = enqueue_pos_.load(std::memory_order_relaxed);
+        for (;;) {
+            Cell& cell = cells_[static_cast<size_t>(pos) & mask_];
+            const int64_t seq = cell.seq.load(std::memory_order_acquire);
+            const intptr_t dif = static_cast<intptr_t>(seq) - static_cast<intptr_t>(pos);
+            if (dif == 0) {
+                if (enqueue_pos_.compare_exchange_weak(pos, pos + 1,
+                                                       std::memory_order_relaxed,
+                                                       std::memory_order_relaxed)) {
+                    cell.value = value;
+                    cell.seq.store(pos + 1, std::memory_order_release);
+                    return true;
+                }
+            } else if (dif < 0) {
+                return false; // ring DOLU
+            } else {
+                pos = enqueue_pos_.load(std::memory_order_relaxed);
+            }
+        }
+    }
+
+    bool pop(T& out) noexcept {
+        int64_t pos = dequeue_pos_.load(std::memory_order_relaxed);
+        for (;;) {
+            Cell& cell = cells_[static_cast<size_t>(pos) & mask_];
+            const int64_t seq = cell.seq.load(std::memory_order_acquire);
+            const intptr_t dif = static_cast<intptr_t>(seq) -
+                                 static_cast<intptr_t>(pos + 1);
+            if (dif == 0) {
+                if (dequeue_pos_.compare_exchange_weak(pos, pos + 1,
+                                                       std::memory_order_relaxed,
+                                                       std::memory_order_relaxed)) {
+                    out = cell.value;
+                    cell.seq.store(pos + static_cast<int64_t>(mask_) + 1,
+                                   std::memory_order_release);
+                    return true;
+                }
+            } else if (dif < 0) {
+                return false; // ring BOS
+            } else {
+                pos = dequeue_pos_.load(std::memory_order_relaxed);
+            }
+        }
+    }
+
+    // v1.8.x: wait_idle icin bosluk kontrolu (iki pozisyonun acquire okumasi)
+    [[nodiscard]] bool empty() const noexcept {
+        return enqueue_pos_.load(std::memory_order_acquire) ==
+               dequeue_pos_.load(std::memory_order_acquire);
+    }
+
+private:
+    struct Cell {
+        std::atomic<int64_t> seq;
+        T value;
+    };
+
+    const size_t mask_;
+    const std::unique_ptr<Cell[]> cells_;
+
+    alignas(64) std::atomic<int64_t> enqueue_pos_{0};
+    alignas(64) std::atomic<int64_t> dequeue_pos_{0};
+};
+
+class WorkStealingRuntime {
+public:
+    static constexpr size_t kDefaultInboxCapacity = 16384;
+    static constexpr size_t kDrainDepth           = 4096;
+    static constexpr uint32_t kRoundRobin         = UINT32_MAX;
+    static constexpr uint32_t kGraceCycles        = 200;
+
+    explicit WorkStealingRuntime(uint32_t num_workers,
+                                 bool pin_cores = false,
+                                 size_t inbox_capacity = kDefaultInboxCapacity,
+                                 IdlePolicy idle_policy = IdlePolicy::Adaptive,
+                                 bool boost_worker_priority = true)
+        : workers_(num_workers),
+          deques_(num_workers),
+          inboxes_(num_workers),
+          running_(false),
+          next_worker_(0),
+          pin_cores_(pin_cores),
+          idle_policy_(idle_policy),
+          boost_worker_priority_(boost_worker_priority) {
+        for (uint32_t i = 0; i < num_workers; ++i) {
+            deques_[i]  = std::make_unique<ChaseLevDeque>();
+            inboxes_[i] = std::make_unique<Inbox>(inbox_capacity);
+        }
+        total_executed_.store(0, std::memory_order_relaxed);
+        total_stolen_.store(0, std::memory_order_relaxed);
+        failed_steals_.store(0, std::memory_order_relaxed);
+    }
+
+    ~WorkStealingRuntime() { stop(); }
+
+    // Core map. start()'tan ONCE cagir. worker k -> map[k] mantiksal core.
+    void set_core_map(const uint32_t* map, uint32_t count) {
+        if (map && count > 0) {
+            core_map_.assign(map, map + count);
+        } else {
+            core_map_.clear();
+        }
+    }
+
+    [[nodiscard]] const std::vector<uint32_t>& core_map() const noexcept { return core_map_; }
+
+    void start() {
+        running_.store(true, std::memory_order_relaxed);
+        for (uint32_t i = 0; i < workers_.size(); ++i) {
+            workers_[i] = std::thread([this, i]() {
+                if (pin_cores_) {
+                    pin_worker(i);
+                }
+                if (boost_worker_priority_) {
+                    boost_this_worker();
+                }
+                worker_main(i);
+            });
+        }
+    }
+
+    void stop() {
+        running_.store(false, std::memory_order_relaxed);
+        for (auto& worker : workers_) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+    }
+
+    // =======================================================================
+    // v1.8.x: wait_idle — tum kuyruklar bosalana kadar bekler.
+    //
+    // SOZLESME: cagrilirken AKTIF SUBMIT OLMAMALIDIR (tek-uretici modeli;
+    // cagiran thread submit'i birakmis olmali). stop() oncyesi cagrilmali
+    // — stop() kuyruktaki isleri sessizce dusurur, wait_idle dusurmaz.
+    //
+    // Yontem: K=3 fazli quiescence taramasi. "Havada gorev" penceresi
+    // (ring.pop ile deque.push arasi ~10 instruction) — confirmed-idle
+    // taramasi bu pencereyi pratikte kapatir: havada gorev varsa worker
+    // execute edecek ve pencere disinda gorunur bir degisim olusur.
+    //
+    // Donus: true = quiesced | false = timeout.
+    // =======================================================================
+    bool wait_idle(uint64_t timeout_ns = 0) noexcept {
+        namespace ch = std::chrono;
+        const auto deadline = (timeout_ns == 0)
+            ? ch::steady_clock::time_point::max()
+            : ch::steady_clock::now() + ch::nanoseconds(timeout_ns);
+
+        const uint32_t n = static_cast<uint32_t>(workers_.size());
+
+        const auto all_empty = [&]() noexcept {
+            for (uint32_t i = 0; i < n; ++i) {
+                if (!inboxes_[i]->ring.empty() || !deques_[i]->empty()) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        for (;;) {
+            if (all_empty()) {
+                // 3-fazli teyit (havada-gorev penceresine karsi)
+                bool confirmed = true;
+                for (int phase = 0; phase < 3 && confirmed; ++phase) {
+                    cpu_relax();
+                    confirmed = all_empty();
+                }
+                if (confirmed) return true;
+            }
+            if (ch::steady_clock::now() > deadline) return false;
+            cpu_relax();
+        }
+    }
+
+    void submit(const OctulipTask& task, uint32_t worker_id) {
+        if (worker_id >= workers_.size()) {
+            worker_id = next_worker_.fetch_add(1, std::memory_order_relaxed) %
+                        workers_.size();
+        }
+        BoundedMpmcRing<OctulipTask>& ring = inboxes_[worker_id]->ring;
+        for (int spins = 0;; ++spins) {
+            if (ring.push(task)) {
+                return;
+            }
+            if (spins < 64) {
+                for (int i = 0; i < 16; ++i) cpu_relax();
+            } else {
+                std::this_thread::yield();
+            }
+        }
+    }
+
+    RuntimeStats get_stats() const noexcept {
+        RuntimeStats stats;
+        stats.total_tasks_executed  = total_executed_.load(std::memory_order_relaxed);
+        stats.total_tasks_stolen    = total_stolen_.load(std::memory_order_relaxed);
+        stats.failed_steal_attempts = failed_steals_.load(std::memory_order_relaxed);
+        stats.active_workers        = static_cast<uint32_t>(workers_.size());
+        return stats;
+    }
+
+private:
+    struct Inbox {
+        explicit Inbox(size_t ring_capacity) : ring(ring_capacity) {}
+        BoundedMpmcRing<OctulipTask> ring;
+    };
+
+    void pin_worker(uint32_t worker_idx) noexcept {
+        uint32_t core = worker_idx;
+        if (!core_map_.empty()) {
+            if (worker_idx >= core_map_.size()) return;
+            core = core_map_[worker_idx];
+        }
+#if defined(_WIN32)
+        SetThreadAffinityMask(GetCurrentThread(), 1ULL << core);
+#elif defined(__linux__)
+        cpu_set_t cpuset;
+        CPU_ZERO(&cpuset);
+        CPU_SET(static_cast<int>(core), &cpuset);
+        pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset);
+#endif
+    }
+
+    void boost_this_worker() noexcept {
+#if defined(_WIN32)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#elif defined(__linux__)
+        sched_param sp{};
+        sp.sched_priority = sched_get_priority_max(SCHED_FIFO);
+        pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+#endif
+    }
+
+    void worker_main(uint32_t worker_id) {
+        ChaseLevDeque& my_deque = *deques_[worker_id];
+        Inbox& my_inbox         = *inboxes_[worker_id];
+
+        #ifdef OCTULIP_ENABLE_PROFILING
+            std::string thread_name = "Worker " + std::to_string(worker_id);
+            auto& thread_buf = Profiler::register_thread(thread_name.c_str());
+            (void)thread_buf;
+        #endif
+
+        thread_local int spin_count = 0;
+        uint32_t idle_pauses  = 8;
+        uint32_t empty_cycles = 0;
+        uint32_t steal_rot = 0;
+
+        while (running_.load(std::memory_order_relaxed)) {
+            {
+                size_t depth = my_deque.size();
+                while (depth < kDrainDepth) {
+                    OctulipTask t;
+                    if (!my_inbox.ring.pop(t)) break;
+                    if (!my_deque.push(t)) {
+                        execute_task(t, worker_id);
+                        total_executed_.fetch_add(1, std::memory_order_relaxed);
+                        idle_pauses  = 8;
+                        empty_cycles = 0;
+                        spin_count   = 0;
+                    } else {
+                        ++depth;
+                    }
+                }
+            }
+
+            OctulipTask task;
+            if (my_deque.pop(task)) {
+                execute_task(task, worker_id);
+                total_executed_.fetch_add(1, std::memory_order_relaxed);
+                spin_count   = 0;
+                idle_pauses  = 8;
+                empty_cycles = 0;
+                continue;
+            }
+
+            bool stolen = false;
+            const uint32_t n = static_cast<uint32_t>(workers_.size());
+            if (n > 1) {
+                const uint32_t start = ++steal_rot;
+                for (uint32_t i = 0; i < n && !stolen; ++i) {
+                    const uint32_t victim = (worker_id + start + i) % n;
+                    if (victim == worker_id) continue;
+
+                    if (deques_[victim]->steal(task)) {
+                        execute_task(task, worker_id);
+                        total_stolen_.fetch_add(1, std::memory_order_relaxed);
+                        total_executed_.fetch_add(1, std::memory_order_relaxed);
+                        stolen = true;
+                        spin_count   = 0;
+                        idle_pauses  = 8;
+                        empty_cycles = 0;
+                    }
+                }
+            }
+
+            if (!stolen) {
+                failed_steals_.fetch_add(1, std::memory_order_relaxed);
+
+                switch (idle_policy_) {
+                case IdlePolicy::Hot:
+                    for (int i = 0; i < 8; ++i) cpu_relax();
+                    break;
+
+                case IdlePolicy::Adaptive:
+                    ++empty_cycles;
+                    if (empty_cycles <= kGraceCycles) {
+                        for (int i = 0; i < 8; ++i) cpu_relax();
+                    } else {
+                        for (uint32_t i = 0; i < idle_pauses; ++i) cpu_relax();
+                        if (idle_pauses < 64) idle_pauses <<= 1;
+                    }
+                    break;
+
+                case IdlePolicy::Eco:
+                default:
+                    if (spin_count < 16) {
+                        for (int i = 0; i < 8; ++i) cpu_relax();
+                    } else {
+                        std::this_thread::yield();
+                        spin_count = 0;
+                    }
+                    ++spin_count;
+                    break;
+                }
+            }
+        }
+    }
+
+    void execute_task(const OctulipTask& task, uint32_t worker_id) {
+        OCTULIP_PROFILE_SCOPE("ExecuteTask");
+        if (task.fn) {
+            task.fn(task.arg, worker_id);
+        }
+    }
+
+    std::vector<std::thread> workers_;
+    std::vector<std::unique_ptr<ChaseLevDeque>> deques_;
+    std::vector<std::unique_ptr<Inbox>> inboxes_;
+    std::atomic<bool> running_;
+    std::atomic<uint32_t> next_worker_;
+
+    bool       pin_cores_;
+    IdlePolicy idle_policy_;
+    bool       boost_worker_priority_;
+    std::vector<uint32_t> core_map_;
+
+    alignas(64) std::atomic<uint64_t> total_executed_;
+    alignas(64) std::atomic<uint64_t> total_stolen_;
+    alignas(64) std::atomic<uint64_t> failed_steals_;
+};
+
+} // namespace octulip::core

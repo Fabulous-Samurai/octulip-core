@@ -1,0 +1,340 @@
+#pragma once
+
+// ============================================================================
+// runtime/core_runtime_engine.hpp
+//
+// Userspace uygulamalar icin OS etkilesiminden arindirilmis Core Runtime Engine.
+//   - Bellek Katmani : PinnedMemoryArena (VirtualLock/mlock + pre-fault) +
+//                      OctahedralMemorySupervisor (tum petaller ve ilk slab'lar
+//                      dogrudan kilitli arena icinde — sifir OS heap!)
+//   - Isleme Katmani : WorkStealingRuntime (fiziksel core pinning,
+//                      IdlePolicy::Adaptive, yield yok)
+//   - RT Guard & Guv : octulip_rt.h C-API (process priority + clock-ovh) +
+//                      SentinelTCell (TLA+ dogrulanmis anomali izolasyonu)
+//   - Telemetri & AI : DuckDBTelemetryBridge (ayri cold core'da asenkron kayit)
+//                      + LinUcbBandit + MemoryPruningEngine
+// ============================================================================
+
+#include "backend/memory_os.hpp"
+#include "supervisor/memory_supervisor.hpp"
+#include "core/work_stealing_runtime.h"
+#include "core/topology.h"
+#include "c_api/octulip_rt.h"
+#include "colony/sentinel_tcell.hpp"
+#include "ai/bandit.hpp"
+#include "ai/pruning_engine.hpp"
+#include "storage/duckdb_telemetry_bridge.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace octulip::runtime {
+
+struct CoreEngineConfig {
+    uint32_t requested_workers{0};             // 0 = topolojiye gore otomatik (cold core haric)
+    size_t   initial_slab_banks_per_pool{16};  // 8 * 16 * 16KB = 2 MB (+384 KB petal)
+    bool     enable_crash_protection{true};
+    bool     enable_rt_guard{true};
+    bool     boost_worker_priority{true};
+    core::IdlePolicy idle_policy{core::IdlePolicy::Adaptive};
+    double   bandit_alpha{2.0};
+    uint64_t bandit_seed{0xA1C7E1B7E1B7ULL};
+    storage::DuckDBBridgeConfig duckdb{};
+    };
+
+struct TuningProfile {
+    uint32_t ecs_chunk_size{256};
+    core::IdlePolicy idle_policy{core::IdlePolicy::Adaptive};
+};
+
+class CoreRuntimeEngine {
+    static_assert(core::POOL_COUNT <= 8, "POOL_COUNT must fit in 8-bit quarantined_mask_");
+
+    public:
+    static constexpr uint32_t kNumTuningArms = 4;
+    static constexpr uint32_t kContextDim    = 4; // [ram_util, steal_ratio, latency_norm, miss_norm]
+
+    explicit CoreRuntimeEngine(CoreEngineConfig cfg = {})
+    : cfg_(std::move(cfg)),
+    bandit_(kNumTuningArms, kContextDim, cfg_.bandit_alpha, cfg_.bandit_seed) {}
+
+    ~CoreRuntimeEngine() {
+        shutdown();
+    }
+
+    CoreRuntimeEngine(const CoreRuntimeEngine&)            = delete;
+    CoreRuntimeEngine& operator=(const CoreRuntimeEngine&) = delete;
+
+    [[nodiscard]] bool initialize() {
+        if (initialized_) return true;
+
+        if (cfg_.enable_crash_protection) {
+            backend::install_crash_protection();
+        }
+
+        if (cfg_.enable_rt_guard) {
+            octulip_rt_process_enter();
+            octulip_rt_clock_begin(&rt_start_ovh_);
+        }
+
+        // 1. Tum tulip petalleri + ilk slab banklari icin tek blok kilitli RAM tahsisi
+        const size_t total_banks =
+        core::POOL_COUNT * (core::PETALS_PER_POOL + cfg_.initial_slab_banks_per_pool);
+        const size_t arena_bytes = total_banks * core::BANK_PAGE_SIZE;
+
+        if (!pinned_arena_.allocate(arena_bytes)) {
+            return false;
+        }
+
+        // 2. Supervizoru dogrudan PinnedMemoryArena icinde baslat (sifir heap!)
+        if (!supervisor_.initialize_in_arena(pinned_arena_.data(),
+                                             pinned_arena_.size(),
+                                             cfg_.initial_slab_banks_per_pool)) {
+            return false;
+        }
+
+        // 3. Topoloji taramasi: Hot plane vs Cold DuckDB plane ayrimi
+        topology_ = core::detect_cpu_topology();
+        std::vector<uint32_t> hot_cores = topology_.worker_order;
+
+        int32_t cold_core = cfg_.duckdb.cold_core_id;
+        if (hot_cores.size() > 2) {
+            if (cold_core < 0) {
+                cold_core = static_cast<int32_t>(hot_cores.back());
+            }
+            hot_cores.pop_back();
+        }
+
+        uint32_t worker_count = cfg_.requested_workers;
+        if (worker_count == 0) {
+            worker_count = hot_cores.empty() ? 4u : static_cast<uint32_t>(hot_cores.size());
+        } else if (!hot_cores.empty()) {
+            worker_count = std::min<uint32_t>(worker_count, static_cast<uint32_t>(hot_cores.size()));
+        }
+
+        // 4. Work-Stealing Runtime (Hot Plane)
+        runtime_ = std::make_unique<core::WorkStealingRuntime>(
+            worker_count,
+            !hot_cores.empty(),
+            core::WorkStealingRuntime::kDefaultInboxCapacity,
+            cfg_.idle_policy,
+            cfg_.boost_worker_priority
+        );
+        if (!hot_cores.empty()) {
+            runtime_->set_core_map(hot_cores.data(), worker_count);
+        }
+        runtime_->start();
+
+        // 5. DuckDB Asenkron Telemetri Koprusu (Cold Plane)
+        auto db_cfg = cfg_.duckdb;
+        db_cfg.cold_core_id = cold_core;
+        telemetry_ = std::make_unique<storage::DuckDBTelemetryBridge>(std::move(db_cfg));
+        if (!telemetry_->start()) {
+            runtime_->stop();
+            return false;
+        }
+
+        initialized_ = true;
+        return true;
+    }
+
+    void shutdown() {
+        if (!initialized_) return;
+        if (runtime_) {
+            runtime_->wait_idle(0);
+            runtime_->stop();
+        }
+        if (cfg_.enable_rt_guard) {
+            octulip_rt_clock_end(rt_start_ovh_, &rt_end_ovh_, &rt_diag_);
+            octulip_rt_process_exit();
+        }
+        if (telemetry_) {
+            telemetry_->stop();
+        }
+        pinned_arena_.emergency_release();
+        initialized_ = false;
+    }
+
+    void submit(const core::OctulipTask& task,
+                uint32_t worker_id = core::WorkStealingRuntime::kRoundRobin) noexcept {
+        if (runtime_) {
+            runtime_->submit(task, worker_id);
+        }
+    }
+
+    // SentinelTCell: Bir havuzda bozulma/anomali tespit edildiginde havuzu karantinaya alir
+    bool inspect_and_defend_pool(uint8_t pool_id, bool anomaly_detected) noexcept {
+        if (pool_id >= core::POOL_COUNT) return false;
+        if (anomaly_detected) {
+            const uint8_t bit = static_cast<uint8_t>(1u << pool_id);
+            const uint8_t prev =
+                std::atomic_ref<uint8_t>(quarantined_mask_).fetch_or(bit, std::memory_order_acq_rel);
+            sentinel_.poison_center(pool_id);
+            if (sentinel_.extend_tentacles()) {
+                sentinel_.scan_centers();
+                if (sentinel_.get_tcell_state() == colony::TCellState::Defending) {
+                    sentinel_.defend_sphere();
+                    ++sentinel_isolations_;
+                    return true;
+                }
+            } else if ((prev & bit) == 0u &&
+                       sentinel_.get_sphere_state() == colony::SphereState::Isolated) {
+                ++sentinel_isolations_;
+                return true;
+            }
+        } else if (sentinel_.extend_tentacles()) {
+            sentinel_.scan_centers();
+        }
+        return false;
+    }
+
+    bool heal_pool(uint8_t pool_id) noexcept {
+        if (pool_id >= core::POOL_COUNT) return false;
+        const uint8_t bit = static_cast<uint8_t>(1u << pool_id);
+        const uint8_t prev = std::atomic_ref<uint8_t>(quarantined_mask_)
+                                 .fetch_and(static_cast<uint8_t>(~bit), std::memory_order_acq_rel);
+        if ((prev & bit) == 0u) return false;
+        if ((prev & static_cast<uint8_t>(~bit)) == 0u) {
+            sentinel_.mitosis();
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool is_pool_quarantined(uint8_t pool_id) const noexcept {
+        if (pool_id >= core::POOL_COUNT) return false;
+        const uint8_t mask =
+            std::atomic_ref<const uint8_t>(quarantined_mask_).load(std::memory_order_acquire);
+        return (mask & static_cast<uint8_t>(1u << pool_id)) != 0u;
+    }
+
+    [[nodiscard]] uint8_t route_optimal_pool(uint8_t preferred_pool) const noexcept {
+        if (preferred_pool >= core::POOL_COUNT) return 0;
+
+        ai::TopologyState state{};
+        for (uint8_t p = 0; p < core::POOL_COUNT; ++p) {
+            if (is_pool_quarantined(p)) {
+                state.pool_occupancy[p] = ai::MemoryPruningEngine::CAPACITY;
+                continue;
+            }
+            const size_t cap = supervisor_.slab_capacity(p);
+            const size_t act = supervisor_.slab_active_count(p);
+            state.pool_occupancy[p] = (cap > 0)
+                ? static_cast<uint16_t>((act * ai::MemoryPruningEngine::CAPACITY) / cap)
+                : ai::MemoryPruningEngine::CAPACITY;
+        }
+        return ai::MemoryPruningEngine::find_optimal_reroute(state, preferred_pool);
+    }
+
+    [[nodiscard]] core::BankPayload* acquire_slab(uint8_t preferred_pool,
+                                                  uint8_t* actual_pool_out = nullptr) noexcept {
+        const uint8_t routed = route_optimal_pool(preferred_pool);
+        if (actual_pool_out) *actual_pool_out = routed;
+        if (is_pool_quarantined(routed)) return nullptr;
+        return supervisor_.grant_slab_slot(routed);
+    }
+
+    void release_slab(uint8_t pool_id, core::BankPayload* bank) noexcept {
+        supervisor_.return_slab_slot(pool_id, bank);
+    }
+
+    void record_epoch_telemetry(float observed_p99_us,
+                                uint16_t alloc_misses = 0) noexcept {
+        if (!initialized_ || !telemetry_ || !runtime_) return;
+
+        const core::RuntimeStats st = runtime_->get_stats();
+        uint64_t active_slabs = 0;
+        uint64_t cap_slabs    = 0;
+        for (uint8_t p = 0; p < core::POOL_COUNT; ++p) {
+            active_slabs += supervisor_.slab_active_count(p);
+            cap_slabs    += supervisor_.slab_capacity(p);
+        }
+
+        const float ram_util = (cap_slabs > 0)
+        ? static_cast<float>(active_slabs) / static_cast<float>(cap_slabs)
+        : 0.0f;
+        const float steal_ratio = (st.total_tasks_executed > 0)
+        ? static_cast<float>(st.total_tasks_stolen) / static_cast<float>(st.total_tasks_executed)
+        : 0.0f;
+        const float latency_norm = std::clamp(observed_p99_us / 100.0f, 0.0f, 1.0f);
+        const float miss_norm    = std::clamp(static_cast<float>(alloc_misses) / 16.0f, 0.0f, 1.0f);
+
+        std::array<float, kContextDim> ctx{ram_util, steal_ratio, latency_norm, miss_norm};
+
+        const float reward = 1.0f / (1.0f + observed_p99_us * 0.01f + steal_ratio + static_cast<float>(alloc_misses));
+
+        if (has_prev_ctx_) {
+            bandit_.update(current_arm_, prev_ctx_.data(), static_cast<double>(reward));
+        }
+        current_arm_  = bandit_.choose(ctx.data());
+        prev_ctx_     = ctx;
+        has_prev_ctx_ = true;
+
+        storage::TelemetrySample sample{};
+        sample.timestamp_ns = static_cast<uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        sample.tasks_executed            = st.total_tasks_executed;
+        sample.tasks_stolen              = st.total_tasks_stolen;
+        sample.failed_steals             = st.failed_steal_attempts;
+        sample.supervisor_active_bytes   = active_slabs * core::BANK_PAGE_SIZE;
+        sample.supervisor_capacity_bytes = cap_slabs * core::BANK_PAGE_SIZE;
+        sample.alloc_misses              = alloc_misses;
+        sample.sentinel_isolations       = sentinel_isolations_;
+        sample.bandit_arm                = static_cast<int32_t>(current_arm_);
+        sample.p99_latency_us            = observed_p99_us;
+        sample.bandit_reward             = reward;
+
+        telemetry_->push_sample(sample);
+    }
+
+    [[nodiscard]] TuningProfile active_tuning_profile() const noexcept {
+        static constexpr std::array<TuningProfile, kNumTuningArms> kProfiles{{
+            {128,  core::IdlePolicy::Hot},
+            {256,  core::IdlePolicy::Adaptive},
+            {512,  core::IdlePolicy::Adaptive},
+            {1024, core::IdlePolicy::Eco}
+        }};
+        return kProfiles[static_cast<size_t>(current_arm_) % kNumTuningArms];
+    }
+
+    [[nodiscard]] supervisor::OctahedralMemorySupervisor& memory_supervisor() noexcept { return supervisor_; }
+    [[nodiscard]] backend::PinnedMemoryArena& pinned_arena() noexcept { return pinned_arena_; }
+    [[nodiscard]] core::WorkStealingRuntime& work_runtime() noexcept { return *runtime_; }
+    [[nodiscard]] storage::DuckDBTelemetryBridge& telemetry() noexcept { return *telemetry_; }
+    [[nodiscard]] ai::LinUcbBandit& bandit() noexcept { return bandit_; }
+    [[nodiscard]] const colony::SentinelTCell<core::POOL_COUNT>& sentinel() const noexcept { return sentinel_; }
+    [[nodiscard]] bool is_memory_locked() const noexcept { return pinned_arena_.is_locked(); }
+    [[nodiscard]] bool is_arena_backed() const noexcept { return supervisor_.is_arena_backed(); }
+    [[nodiscard]] uint16_t sentinel_isolations() const noexcept { return sentinel_isolations_; }
+    [[nodiscard]] uint64_t rt_start_ovh() const noexcept { return rt_start_ovh_; }
+    [[nodiscard]] const OctulipRtDiagnosis& rt_diagnosis() const noexcept { return rt_diag_; }
+
+    private:
+    CoreEngineConfig cfg_;
+    bool initialized_{false};
+
+    backend::PinnedMemoryArena pinned_arena_;
+    supervisor::OctahedralMemorySupervisor supervisor_;
+    core::CpuTopology topology_{};
+    std::unique_ptr<core::WorkStealingRuntime> runtime_;
+std::unique_ptr<storage::DuckDBTelemetryBridge> telemetry_;
+
+colony::SentinelTCell<core::POOL_COUNT> sentinel_{};
+uint8_t quarantined_mask_{0};
+uint16_t sentinel_isolations_{0};
+
+uint64_t rt_start_ovh_{0};
+uint64_t rt_end_ovh_{0};
+OctulipRtDiagnosis rt_diag_{};
+
+ai::LinUcbBandit bandit_;
+uint32_t current_arm_{1};
+std::array<float, kContextDim> prev_ctx_{};
+bool has_prev_ctx_{false};
+};
+
+} // namespace octulip::runtime
