@@ -43,19 +43,14 @@ jobs:
           sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
 
       - name: Install DuckDB
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p /tmp/duckdb
-          gh release download -R duckdb/duckdb -p "*libduckdb*linux*.zip" -D /tmp/duckdb --clobber
-          ZIP_FILE=$(ls /tmp/duckdb/*libduckdb*linux*.zip | head -n 1)
-          echo "Extracting: $ZIP_FILE"
-          sudo unzip -o "$ZIP_FILE" -d /tmp/duckdb/extracted
-          sudo cp /tmp/duckdb/extracted/duckdb.h /tmp/duckdb/extracted/duckdb.hpp /usr/local/include/
-          sudo cp /tmp/duckdb/extracted/libduckdb.so /usr/local/lib/
+          curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d | head -n 1)
+          echo "Found DuckDB in: $DUCKDB_DIR"
+          sudo cp "$DUCKDB_DIR"/duckdb.h "$DUCKDB_DIR"/duckdb.hpp /usr/local/include/
+          sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/
           sudo ldconfig
-          rm -rf /tmp/duckdb
 
       - name: Configure
         shell: bash
@@ -95,19 +90,14 @@ jobs:
           sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
 
       - name: Install DuckDB
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p /tmp/duckdb
-          gh release download -R duckdb/duckdb -p "*libduckdb*linux*.zip" -D /tmp/duckdb --clobber
-          ZIP_FILE=$(ls /tmp/duckdb/*libduckdb*linux*.zip | head -n 1)
-          echo "Extracting: $ZIP_FILE"
-          sudo unzip -o "$ZIP_FILE" -d /tmp/duckdb/extracted
-          sudo cp /tmp/duckdb/extracted/duckdb.h /tmp/duckdb/extracted/duckdb.hpp /usr/local/include/
-          sudo cp /tmp/duckdb/extracted/libduckdb.so /usr/local/lib/
+          curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d | head -n 1)
+          echo "Found DuckDB in: $DUCKDB_DIR"
+          sudo cp "$DUCKDB_DIR"/duckdb.h "$DUCKDB_DIR"/duckdb.hpp /usr/local/include/
+          sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/
           sudo ldconfig
-          rm -rf /tmp/duckdb
 
       - name: Configure
         shell: bash
