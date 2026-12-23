@@ -48,7 +48,8 @@ jobs:
           curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
           DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d | head -n 1)
           echo "Found DuckDB in: $DUCKDB_DIR"
-          sudo cp "$DUCKDB_DIR"/duckdb.h "$DUCKDB_DIR"/duckdb.hpp /usr/local/include/
+          ls -la "$DUCKDB_DIR"
+          sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/
           sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/
           sudo ldconfig
 
@@ -95,7 +96,8 @@ jobs:
           curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
           DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d | head -n 1)
           echo "Found DuckDB in: $DUCKDB_DIR"
-          sudo cp "$DUCKDB_DIR"/duckdb.h "$DUCKDB_DIR"/duckdb.hpp /usr/local/include/
+          ls -la "$DUCKDB_DIR"
+          sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/
           sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/
           sudo ldconfig
 
