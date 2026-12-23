@@ -82,6 +82,11 @@ public:
         }
     }
 
+    OctahedralRegistry(const OctahedralRegistry&) = delete;
+    OctahedralRegistry& operator=(const OctahedralRegistry&) = delete;
+    OctahedralRegistry(OctahedralRegistry&&) = delete;
+    OctahedralRegistry& operator=(OctahedralRegistry&&) = delete;
+
     void set_supervisor(supervisor::OctahedralMemorySupervisor& supervisor) noexcept {
         supervisor_ = &supervisor;
     }

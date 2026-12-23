@@ -32,6 +32,21 @@ struct CpuTopology {
     bool     smt_present  = false;
 };
 
+#if defined(_WIN32)
+inline uint32_t first_set_bit(uint64_t mask) noexcept {
+    for (uint32_t b = 0; b < 64; ++b) {
+        if (mask & (1ull << b)) return b;
+    }
+    return 0;
+}
+
+inline uint32_t count_set_bits(uint64_t mask) noexcept {
+    uint32_t bits = 0;
+    while (mask) { bits += static_cast<uint32_t>(mask & 1); mask >>= 1; }
+    return bits;
+}
+#endif
+
 inline CpuTopology detect_cpu_topology() {
     CpuTopology t{};
 
@@ -58,17 +73,10 @@ inline CpuTopology detect_cpu_topology() {
         if (entry->Relationship == RelationProcessorCore) {
             const uint64_t mask = entry->Processor.GroupMask[0].Mask;
             if (mask) {
-                uint32_t rep = 0;
-                for (uint32_t b = 0; b < 64; ++b) {
-                    if (mask & (1ull << b)) { rep = b; break; }
-                }
-                cores.push_back({rep, entry->Processor.EfficiencyClass});
-
-                uint32_t bits = 0;
-                uint64_t m = mask;
-                while (m) { bits += static_cast<uint32_t>(m & 1); m >>= 1; }
+                cores.push_back({first_set_bit(mask), entry->Processor.EfficiencyClass});
+                const uint32_t bits = count_set_bits(mask);
                 logical_total += bits;
-                if (bits > 1) t.smt_present = true;
+                t.smt_present = t.smt_present || (bits > 1);
             }
         }
         entry = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(

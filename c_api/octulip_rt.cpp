@@ -160,8 +160,8 @@ OCTULIP_RT_API int32_t octulip_rt_probe_environment(OctulipRtEnvironment* out) {
             const auto* p = reinterpret_cast<const PROCESSOR_POWER_INFORMATION*>(buf.data());
             ULONG mx = 0, cu = 0;
             for (DWORD i = 0; i < si.dwNumberOfProcessors; ++i) {
-                if (p[i].MaxMhz > mx) mx = p[i].MaxMhz;
-                if (p[i].CurrentMhz > cu) cu = p[i].CurrentMhz;
+                mx = (p[i].MaxMhz > mx) ? p[i].MaxMhz : mx;
+                cu = (p[i].CurrentMhz > cu) ? p[i].CurrentMhz : cu;
             }
             out->max_mhz_api = mx;
             out->cur_mhz_api = cu;

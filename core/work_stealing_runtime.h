@@ -301,6 +301,72 @@ private:
 #endif
     }
 
+    bool drain_inbox(ChaseLevDeque& my_deque, Inbox& my_inbox, uint32_t worker_id) {
+        bool executed_any = false;
+        size_t depth = my_deque.size();
+        while (depth < kDrainDepth) {
+            OctulipTask t;
+            if (!my_inbox.ring.pop(t)) break;
+            if (!my_deque.push(t)) {
+                execute_task(t, worker_id);
+                total_executed_.fetch_add(1, std::memory_order_relaxed);
+                executed_any = true;
+            } else {
+                ++depth;
+            }
+        }
+        return executed_any;
+    }
+
+    bool try_steal_task(uint32_t worker_id, uint32_t& steal_rot, OctulipTask& task) {
+        const uint32_t n = static_cast<uint32_t>(workers_.size());
+        if (n <= 1) return false;
+        const uint32_t start = ++steal_rot;
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t victim = (worker_id + start + i) % n;
+            if (victim == worker_id) continue;
+            if (deques_[victim]->steal(task)) {
+                execute_task(task, worker_id);
+                total_stolen_.fetch_add(1, std::memory_order_relaxed);
+                total_executed_.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static void relax_n(uint32_t count) noexcept {
+        for (uint32_t i = 0; i < count; ++i) cpu_relax();
+    }
+
+    void handle_idle(int& spin_count, uint32_t& idle_pauses, uint32_t& empty_cycles) noexcept {
+        failed_steals_.fetch_add(1, std::memory_order_relaxed);
+        switch (idle_policy_) {
+        case IdlePolicy::Hot:
+            relax_n(8);
+            break;
+        case IdlePolicy::Adaptive:
+            ++empty_cycles;
+            if (empty_cycles <= kGraceCycles) {
+                relax_n(8);
+            } else {
+                relax_n(idle_pauses);
+                if (idle_pauses < 64) idle_pauses <<= 1;
+            }
+            break;
+        case IdlePolicy::Eco:
+        default:
+            if (spin_count < 16) {
+                relax_n(8);
+            } else {
+                std::this_thread::yield();
+                spin_count = 0;
+            }
+            ++spin_count;
+            break;
+        }
+    }
+
     void worker_main(uint32_t worker_id) {
         ChaseLevDeque& my_deque = *deques_[worker_id];
         Inbox& my_inbox         = *inboxes_[worker_id];
@@ -317,21 +383,10 @@ private:
         uint32_t steal_rot = 0;
 
         while (running_.load(std::memory_order_relaxed)) {
-            {
-                size_t depth = my_deque.size();
-                while (depth < kDrainDepth) {
-                    OctulipTask t;
-                    if (!my_inbox.ring.pop(t)) break;
-                    if (!my_deque.push(t)) {
-                        execute_task(t, worker_id);
-                        total_executed_.fetch_add(1, std::memory_order_relaxed);
-                        idle_pauses  = 8;
-                        empty_cycles = 0;
-                        spin_count   = 0;
-                    } else {
-                        ++depth;
-                    }
-                }
+            if (drain_inbox(my_deque, my_inbox, worker_id)) {
+                idle_pauses  = 8;
+                empty_cycles = 0;
+                spin_count   = 0;
             }
 
             OctulipTask task;
@@ -344,56 +399,14 @@ private:
                 continue;
             }
 
-            bool stolen = false;
-            const uint32_t n = static_cast<uint32_t>(workers_.size());
-            if (n > 1) {
-                const uint32_t start = ++steal_rot;
-                for (uint32_t i = 0; i < n && !stolen; ++i) {
-                    const uint32_t victim = (worker_id + start + i) % n;
-                    if (victim == worker_id) continue;
-
-                    if (deques_[victim]->steal(task)) {
-                        execute_task(task, worker_id);
-                        total_stolen_.fetch_add(1, std::memory_order_relaxed);
-                        total_executed_.fetch_add(1, std::memory_order_relaxed);
-                        stolen = true;
-                        spin_count   = 0;
-                        idle_pauses  = 8;
-                        empty_cycles = 0;
-                    }
-                }
+            if (try_steal_task(worker_id, steal_rot, task)) {
+                spin_count   = 0;
+                idle_pauses  = 8;
+                empty_cycles = 0;
+                continue;
             }
 
-            if (!stolen) {
-                failed_steals_.fetch_add(1, std::memory_order_relaxed);
-
-                switch (idle_policy_) {
-                case IdlePolicy::Hot:
-                    for (int i = 0; i < 8; ++i) cpu_relax();
-                    break;
-
-                case IdlePolicy::Adaptive:
-                    ++empty_cycles;
-                    if (empty_cycles <= kGraceCycles) {
-                        for (int i = 0; i < 8; ++i) cpu_relax();
-                    } else {
-                        for (uint32_t i = 0; i < idle_pauses; ++i) cpu_relax();
-                        if (idle_pauses < 64) idle_pauses <<= 1;
-                    }
-                    break;
-
-                case IdlePolicy::Eco:
-                default:
-                    if (spin_count < 16) {
-                        for (int i = 0; i < 8; ++i) cpu_relax();
-                    } else {
-                        std::this_thread::yield();
-                        spin_count = 0;
-                    }
-                    ++spin_count;
-                    break;
-                }
-            }
+            handle_idle(spin_count, idle_pauses, empty_cycles);
         }
     }
 

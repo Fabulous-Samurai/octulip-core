@@ -6,6 +6,7 @@
 #include <array>
 #include <string>
 #include <cstring>
+#include <memory>
 #include <thread>
 
 namespace octulip::core {
@@ -53,7 +54,7 @@ private:
 
     static constexpr uint32_t MAX_THREADS = 64;
     std::atomic<uint32_t> thread_index_{0};
-    std::array<ThreadBuffer*, MAX_THREADS> thread_buffers_{};
+    std::array<std::unique_ptr<ThreadBuffer>, MAX_THREADS> thread_buffers_{};
 
     // Thread-local cache (Sadece 1 kere allocate edilir)
     static thread_local ThreadBuffer* current_thread_buffer_;
@@ -79,12 +80,13 @@ public:
 
         uint32_t idx = get().thread_index_.fetch_add(1, std::memory_order_relaxed);
         if (idx < MAX_THREADS) {
-            ThreadBuffer* buf = new ThreadBuffer();
+            auto buf = std::make_unique<ThreadBuffer>();
             buf->thread_id = idx;
             std::strncpy(buf->name, name, 31);
-            get().thread_buffers_[idx] = buf;
-            current_thread_buffer_ = buf;
-            return *buf;
+            ThreadBuffer* raw = buf.get();
+            get().thread_buffers_[idx] = std::move(buf);
+            current_thread_buffer_ = raw;
+            return *raw;
         }
 
         // Fallback
@@ -109,7 +111,7 @@ public:
         bool first_event = true;
 
         for (uint32_t i = 0; i < thread_index_.load(std::memory_order_relaxed); ++i) {
-            ThreadBuffer* buf = thread_buffers_[i];
+            ThreadBuffer* buf = thread_buffers_[i].get();
             if (!buf) continue;
 
             uint32_t count = buf->event_count.load(std::memory_order_relaxed);
@@ -142,11 +144,16 @@ private:
     int64_t start_;
     ThreadBuffer* buffer_;
 public:
-    ScopeTimer(const char* name, const char* category = "core") noexcept
+    explicit ScopeTimer(const char* name, const char* category = "core") noexcept
         : name_(name), category_(category) {
         start_ = Profiler::get_timestamp_us();
         buffer_ = &Profiler::register_thread(""); // Artık sadece 1 kere çalışır, Wait-Free!
     }
+
+    ScopeTimer(const ScopeTimer&) = delete;
+    ScopeTimer& operator=(const ScopeTimer&) = delete;
+    ScopeTimer(ScopeTimer&&) = delete;
+    ScopeTimer& operator=(ScopeTimer&&) = delete;
 
     ~ScopeTimer() noexcept {
         int64_t end = Profiler::get_timestamp_us();

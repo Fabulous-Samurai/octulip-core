@@ -24,6 +24,15 @@ inline constexpr std::array<std::array<uint8_t, EDGES_PER_POOL>, core::POOL_COUN
 }};
 
 // Çift yönlü kenar simetrisini derleme zamanında doğrulama (Lagrange Köprü Güvencesi)
+constexpr bool pool_has_edge(uint8_t pool, uint8_t target) noexcept {
+    for (size_t back_edge = 0; back_edge < EDGES_PER_POOL; ++back_edge) {
+        if (OCTAHEDRAL_ADJACENCY[pool][back_edge] == target) {
+            return true;
+        }
+    }
+    return false;
+}
+
 constexpr bool verify_octahedral_symmetry() noexcept {
     for (uint8_t src = 0; src < core::POOL_COUNT; ++src) {
         for (size_t edge = 0; edge < EDGES_PER_POOL; ++edge) {
@@ -31,14 +40,7 @@ constexpr bool verify_octahedral_symmetry() noexcept {
             if (dst >= core::POOL_COUNT || dst == src) return false;
 
             // Karşı havuzun kenarlarından biri mutlaka kaynağa geri dönmelidir
-            bool found_back_edge = false;
-            for (size_t back_edge = 0; back_edge < EDGES_PER_POOL; ++back_edge) {
-                if (OCTAHEDRAL_ADJACENCY[dst][back_edge] == src) {
-                    found_back_edge = true;
-                    break;
-                }
-            }
-            if (!found_back_edge) return false;
+            if (!pool_has_edge(dst, src)) return false;
         }
     }
     return true;

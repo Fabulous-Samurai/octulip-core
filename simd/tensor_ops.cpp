@@ -1,8 +1,9 @@
 #include "simd/tensor_ops.hpp"
 #include <cmath>
 
-#undef HWY_TARGET_INCLUDE
+#ifndef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "simd/tensor_ops.cpp"
+#endif
 #include "hwy/foreach_target.h"
 #include "hwy/highway.h"
 

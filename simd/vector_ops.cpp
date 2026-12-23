@@ -1,8 +1,9 @@
 #include "../simd/vector_ops.hpp"
 
 // Highway dinamik hedefleme tanımları
-#undef HWY_TARGET_INCLUDE
+#ifndef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "simd/vector_ops.cpp"
+#endif
 #include "hwy/foreach_target.h"
 #include "hwy/highway.h"
 
