@@ -43,19 +43,19 @@ jobs:
           sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
 
       - name: Install DuckDB
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          URL=$(curl -fsSL https://api.github.com/repos/duckdb/duckdb/releases/latest \
-            | grep -oE '"browser_download_url":\s*"[^"]*libduckdb-linux-(amd64|x86_64)\.zip"' \
-            | head -n 1 \
-            | cut -d '"' -f 4)
-          echo "Downloading DuckDB from: $URL"
-          curl -fsSL -o /tmp/libduckdb.zip "$URL"
-          sudo unzip -o /tmp/libduckdb.zip -d /tmp/duckdb
-          sudo cp /tmp/duckdb/duckdb.h /tmp/duckdb/duckdb.hpp /usr/local/include/
-          sudo cp /tmp/duckdb/libduckdb.so /usr/local/lib/
+          mkdir -p /tmp/duckdb
+          gh release download -R duckdb/duckdb -p "*libduckdb*linux*.zip" -D /tmp/duckdb --clobber
+          ZIP_FILE=$(ls /tmp/duckdb/*libduckdb*linux*.zip | head -n 1)
+          echo "Extracting: $ZIP_FILE"
+          sudo unzip -o "$ZIP_FILE" -d /tmp/duckdb/extracted
+          sudo cp /tmp/duckdb/extracted/duckdb.h /tmp/duckdb/extracted/duckdb.hpp /usr/local/include/
+          sudo cp /tmp/duckdb/extracted/libduckdb.so /usr/local/lib/
           sudo ldconfig
-          rm -rf /tmp/libduckdb.zip /tmp/duckdb
+          rm -rf /tmp/duckdb
 
       - name: Configure
         shell: bash
@@ -95,19 +95,19 @@ jobs:
           sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
 
       - name: Install DuckDB
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          URL=$(curl -fsSL https://api.github.com/repos/duckdb/duckdb/releases/latest \
-            | grep -oE '"browser_download_url":\s*"[^"]*libduckdb-linux-(amd64|x86_64)\.zip"' \
-            | head -n 1 \
-            | cut -d '"' -f 4)
-          echo "Downloading DuckDB from: $URL"
-          curl -fsSL -o /tmp/libduckdb.zip "$URL"
-          sudo unzip -o /tmp/libduckdb.zip -d /tmp/duckdb
-          sudo cp /tmp/duckdb/duckdb.h /tmp/duckdb/duckdb.hpp /usr/local/include/
-          sudo cp /tmp/duckdb/libduckdb.so /usr/local/lib/
+          mkdir -p /tmp/duckdb
+          gh release download -R duckdb/duckdb -p "*libduckdb*linux*.zip" -D /tmp/duckdb --clobber
+          ZIP_FILE=$(ls /tmp/duckdb/*libduckdb*linux*.zip | head -n 1)
+          echo "Extracting: $ZIP_FILE"
+          sudo unzip -o "$ZIP_FILE" -d /tmp/duckdb/extracted
+          sudo cp /tmp/duckdb/extracted/duckdb.h /tmp/duckdb/extracted/duckdb.hpp /usr/local/include/
+          sudo cp /tmp/duckdb/extracted/libduckdb.so /usr/local/lib/
           sudo ldconfig
-          rm -rf /tmp/libduckdb.zip /tmp/duckdb
+          rm -rf /tmp/duckdb
 
       - name: Configure
         shell: bash
