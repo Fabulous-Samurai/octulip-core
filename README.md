@@ -60,7 +60,7 @@ I am offering **14-day evaluation licenses** for the commercial extensions (`oct
 | **3. Telemetry Push** | **Octulip 64B SpscRing (Zero-Stall)** | **265.3** | **425.3** | **468.1** | **3,724.0** | **17,268** | **1.0× (Baseline)** |
 | | `spdlog v1.17.0` (Async Overrun) | 230.1 | 5,471.3 | 9,282.4 | 37,830.2 | 17,388 | 19.8× slower |
 
-### 2. Real DeepMind MuJoCo 4.1.0 Closed-Loop Evaluation (`Humanoid`, `nq=28, nv=27, nu=21`)
+### 2.  DeepMind MuJoCo 4.1.0 Closed-Loop Evaluation (`Humanoid`, `nq=28, nv=27, nu=21`)
 
 End-to-end Physics (`mj_step`) → PD Control → Telemetry pipeline over **50,000 steps** (+ 10,000 warmup, uniform `MAX_INFLIGHT=24` backpressure across all stacks):
 
