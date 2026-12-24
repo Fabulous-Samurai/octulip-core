@@ -1,10 +1,10 @@
-cmake_minimum_required(VERSION 3.31...4.5)
+cmake_minimum_required(VERSION 3.28...4.5) # Compatible with Ubuntu 24.04 CMake 3.28; no 3.31-only features used
 
 project(Octulip VERSION 2.3.0 LANGUAGES C CXX)
 
 
 
-# C++26 ve C23 Standardı
+# C++26 and C23 standards
 
 set(CMAKE_CXX_STANDARD 26)
 
@@ -20,7 +20,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 
 
-# clangd / IDE entegrasyonu: derleme komutlari JSON'u (Ninja/Make generator)
+# clangd / IDE integration: compile commands JSON (Ninja/Make generator)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -28,7 +28,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ---------------------------------------------------------------------------
 
-# 1. DERLEYİCİ AYARLARI (Platform Bağımsız)
+# 1. COMPILER FLAGS (Platform-independent)
 
 # ---------------------------------------------------------------------------
 
@@ -108,7 +108,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-# 2. DIŞ BAĞIMLILIKLAR
+# 2. EXTERNAL DEPENDENCIES
 
 # ---------------------------------------------------------------------------
 
@@ -173,7 +173,7 @@ find_path(DUCKDB_INCLUDE_DIR NAMES duckdb.h)
 
 # ---------------------------------------------------------------------------
 
-# SANITIZER DESTEĞİ
+# SANITIZER SUPPORT
 
 # ---------------------------------------------------------------------------
 
@@ -182,7 +182,7 @@ option(OCTULIP_ENABLE_SANITIZERS "Enable Address and Undefined Sanitizers" OFF)
 option(OCTULIP_ENABLE_TSAN "Enable ThreadSanitizer instead of ASan (GNU/Clang only)" OFF)
 
 # ---------------------------------------------------------------------------
-# TRACY PROFILER DESTEĞİ (Varsayılan OFF — Sıfır Runtime / Binary Overhead)
+# TRACY PROFILER SUPPORT (Default OFF — Zero Runtime / Binary Overhead)
 # ---------------------------------------------------------------------------
 option(OCTULIP_ENABLE_TRACY "Enable Tracy Profiler instrumentation (OFF by default)" OFF)
 
@@ -252,7 +252,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-# 3. ANA KÜTÜPHANE (OCTULIP SHARED)
+# 3. CORE LIBRARY (OCTULIP SHARED)
 
 # ---------------------------------------------------------------------------
 
@@ -326,7 +326,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-# 4. KURULUM (INSTALL) VE PAKETLEME
+# 4. INSTALL AND PACKAGING
 
 # ---------------------------------------------------------------------------
 
@@ -524,7 +524,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- Çekirdek bileşen testleri (v1.8-1.9) ---
+  # --- Core component tests (v1.8-1.9) ---
 
   octulip_test(WorkStealing      tests/test_work_stealing.cpp)
 
@@ -550,7 +550,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- ECS ve paralel dağıtım ---
+  # --- ECS and parallel dispatch ---
 
   add_executable(test_ecs_parallel tests/test_ecs_parallel.cpp)
 
@@ -564,7 +564,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- Güvenlik ve kripto ---
+  # --- Security and cryptography ---
 
   octulip_test(SecureCell        tests/test_secure_cell.cpp)
 
@@ -586,7 +586,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- Telemetri ve ECS varyantları ---
+  # --- Telemetry and ECS variants ---
 
   octulip_test(CoreStats         tests/test_core_stats.cpp)
 
@@ -746,7 +746,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-# 7. ÖRNEK PROJELER
+# 7. EXAMPLE PROJECTS
 
 # ---------------------------------------------------------------------------
 
@@ -828,7 +828,7 @@ endif()
 
 # 8. BACH NEURO-SYMBOLIC ENGINE & ZIG CLI
 
-#    Vowpal Wabbit, FAISS ve Stockfish kaldırıldı; yerine kendi Maestro
+#    Vowpal Wabbit, FAISS, and Stockfish were removed; replaced by Maestro
 
 #    (Alpha-Beta + Petri Net + LinUCB) ve Harmonics (Mamba+RWKV) motorumuz kondu.
 

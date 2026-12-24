@@ -1,8 +1,9 @@
 # Octulip Core
 
-[![Octulip CI](https://github.com/Fabulous-Samurai/octulip/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Fabulous-Samurai/octulip/actions/workflows/ci.yml)
+[![Octulip CI](https://github.com/Fabulous-Samurai/octulip-core/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Fabulous-Samurai/octulip-core/actions/workflows/ci.yml)
 [![C++26](https://img.shields.io/badge/C%2B%2B-26-blue.svg)](#quick-start-c--coreruntimeengine--c-api)
 [![Sanitizers](https://img.shields.io/badge/sanitizers-ASan%20%7C%20UBSan%20%7C%20TSan-brightgreen.svg)](#cross-platform-sanitizer-matrix)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 **Sub-microsecond deterministic latency. Model-checker-verified concurrency. One library: memory supervisor + work-stealing + ECS + zero-stall DuckDB telemetry + HFT LOB & Flight Telemetry.**
 
@@ -236,8 +237,6 @@ void my_task(void* arg, uint32_t worker_id) {
 }
 
 int main() {
-    if (!octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004")) return 1;
-
     OctulipCoreEngineConfig cfg{};
     cfg.initial_slab_banks_per_pool = 16;
     cfg.enable_crash_protection     = 1;
@@ -260,14 +259,6 @@ int main() {
     octulip_core_engine_destroy(engine);
     return 0;
 }
-```
-
-### Autonomous Agent Workflow
-
-Autonomous agents follow [`AGENTS.md`](AGENTS.md) for hard engineering rules (zero-UB concurrency, release/acquire ordering, sanitizer hygiene) and WSL2 verification commands. Pending tasks in [`TASKS.md`](TASKS.md) are executed in isolated git worktrees by [`tools/agent_runner.ps1`](tools/agent_runner.ps1):
-
-```powershell
-.\tools\agent_runner.ps1 -MaxTasks 2 -Model "opencode/deepseek-v4.1-flash-free"
 ```
 
 ---
@@ -295,7 +286,8 @@ cmake --build benchmarks/sector_branch/build -j
 .\benchmarks\sector_branch\build\octulip_hft_lob_bench.exe
 .\benchmarks\sector_branch\build\octulip_sparse_lob_bench.exe
 
-# Formal verification (TLC2):
+# Formal verification (TLC2 — download tla2tools.jar separately, not vendored in repo):
+# curl -fL -o specs/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
 java -cp specs/tla2tools.jar tlc2.TLC -workers auto -config specs/AtomicOrbitModel_Full.cfg specs/AtomicOrbitModel_Full.tla
 java -cp specs/tla2tools.jar tlc2.TLC -config specs/ChaseLev.cfg specs/ChaseLevDeque.tla
 ```
@@ -306,6 +298,7 @@ java -cp specs/tla2tools.jar tlc2.TLC -config specs/ChaseLev.cfg specs/ChaseLevD
 
 * **x86-64 TSO vs. ARM64:** All benchmarks, TSan runs, and formal-checked implementations were validated on x86-64 (Windows 11 / WSL2). Correctness relies on explicit `release`/`acquire` ordering, but ARM64's weaker memory model has not been hardware-validated; cross-architecture claims remain unverified until ARM64 CI runs.
 * **WSL2 + TSan vs. Bare-Metal:** Sanitizer validation runs under WSL2 Debian (Clang 19.1.7, `ASan+UBSan`/`TSan`), while latency figures come from Windows bare-metal runs. WSL2 virtualization and scheduling can mask or shift timing-sensitive races, so sanitizer cleanliness is not a substitute for bare-metal Linux/ARM64 stress testing.
+* **WCET Gates in CI:** WCET latency gates are verified on bare-metal hardware; on shared CI runners they are excluded via `-LE wcet` due to virtualization jitter.
 * **Benchmark Scope:** Numbers are single-machine, microbenchmark-scale results (Intel Arrow Lake-U, 1M–200K iterations, synthetic plus MuJoCo workloads) and should not be generalized to other CPUs, OS schedulers, or production tail distributions.
 
 ---
@@ -331,10 +324,21 @@ java -cp specs/tla2tools.jar tlc2.TLC -config specs/ChaseLev.cfg specs/ChaseLevD
 
 ## Technical Reports & Related Research
 
-* E. Sevil, *Octulip Core Technical Report (v2)*, Dept. of Computer Engineering, Eskişehir Osmangazi University (ESOGÜ CENG), 2026 — [`octulip_core_esogu_v2.pdf`](octulip_core_esogu_v2.pdf).
+* E. Sevil, *Octulip Core Technical Report (v2)*, Dept. of Computer Engineering, Eskişehir Osmangazi University (ESOGÜ CENG), 2026.
 * E. Sevil, *"Octulip Addendum: Cross-Platform Sanitizer Guard Cleanup and ASan / UBSan / TSan Verification Report"*, Technical Report (TR/EN), Dept. of Computer Engineering, Eskişehir Osmangazi University (ESOGÜ CENG), 2026.
 * E. Sevil, *"Octulip Addendum: Sparse LOB 2-Level Bitmap Benchmark, Full-Stack A/B Test, and CTest Decision Report"*, Technical Report (TR/EN), Dept. of Computer Engineering, ESOGÜ CENG, 2026.
 * E. Sevil, *"Octulip: Tail-Latency Benchmarking Against Industry Standards, Real MuJoCo 4.1.0 Closed-Loop Simulation Evaluation, and TLA+ Liveness Verification"*, Technical Report, Dept. of Computer Engineering, ESOGÜ CENG, 2026.
 * E. Sevil, *"Microarchitectural Optimization of Generalized Markov Algorithms on Hybrid x86-64 Architectures"*, Systems & Microarchitecture Study (Intel Arrow Lake-U, AVX2, VTune TMAM), Dept. of Computer Engineering, ESOGÜ CENG, 2026.
 
 **Academic References:** Mike Acton (Data-Oriented Design), Martin Thompson (LMAX Mechanical Sympathy), Sander Mertens (Flecs ECS), Chase & Lev (2005), D. Vyukov (bounded MPMC, 2011), Leslie Lamport (TLA+), Kurt Jensen (Colored Petri Nets), Dao et al. (Mamba), Peng et al. (RWKV-7), Li et al. (LinUCB, 2010).
+
+---
+
+## License
+
+`octulip-core` is **dual-licensed**:
+
+* **Open Source (GNU AGPLv3):** Free to use, modify, and distribute under the terms of the [GNU Affero General Public License v3.0](LICENSE) for open-source, academic, and AGPLv3-compatible projects.
+* **Commercial License:** Closed-source products, commercial embedded systems, and SaaS / network services requiring exemption from AGPLv3 copyleft obligations require a commercial license. See [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) for details and optional `octulip-ext-*` modules.
+
+Contributions are welcome under the terms of [`CLA.md`](CLA.md). Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a Pull Request.

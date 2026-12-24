@@ -1,0 +1,28 @@
+direction: right
+
+hot: HOT PLANE {
+  style.fill: "#1e293b"
+  style.stroke: "#ef4444"
+  style.stroke-width: 2
+
+  slab: TMA / PetalSlabView<T>\nZero-Alloc · 64B Aligned\n99.61% Utilization
+}
+
+cold: COLD PLANE {
+  style.fill: "#1e293b"
+  style.stroke: "#3b82f6"
+  style.stroke-width: 2
+
+  arena: PagedBumpArena\nBufferShield (HWM >= 85%)\nBulk reset_all()
+}
+
+frozen: FROZEN PLANE {
+  style.fill: "#0f172a"
+  style.stroke: "#64748b"
+  style.stroke-width: 2
+
+  ro: Write-Once / READ_ONLY\nVirtualProtect / mprotect\nTables & Model Weights
+}
+
+hot -> cold: epoch rotate
+cold -> frozen: seal / finalize

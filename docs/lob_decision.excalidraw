@@ -1,0 +1,107 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "https://excalidraw.com",
+  "elements": [
+    {
+      "id": "lob-root",
+      "type": "rectangle",
+      "x": 310, "y": 40, "width": 260, "height": 80,
+      "angle": 0, "strokeColor": "#4f46e5", "backgroundColor": "#e0e7ff",
+      "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid",
+      "roughness": 1, "opacity": 100, "groupIds": [], "roundness": { "type": 3 },
+      "seed": 601, "version": 1, "versionNonce": 1, "isDeleted": false,
+      "boundElements": [], "updated": 1, "link": null, "locked": false
+    },
+    {
+      "id": "lob-root-txt",
+      "type": "text",
+      "x": 325, "y": 60, "width": 230, "height": 45,
+      "angle": 0, "strokeColor": "#312e81", "backgroundColor": "transparent",
+      "fillStyle": "solid", "strokeWidth": 1, "strokeStyle": "solid",
+      "roughness": 1, "opacity": 100, "groupIds": [], "roundness": null,
+      "seed": 602, "version": 1, "versionNonce": 1, "isDeleted": false,
+      "boundElements": null, "updated": 1, "link": null, "locked": false,
+      "text": "OctulipLobT<UseBitmap2L>\nCompile-Time Policy Gate",
+      "fontSize": 15, "fontFamily": 1,
+      "textAlign": "center", "verticalAlign": "top", "baseline": 15,
+      "containerId": null, "originalText": "OctulipLobT<UseBitmap2L>\nCompile-Time Policy Gate"
+    },
+    {
+      "id": "lob-linear",
+      "type": "rectangle",
+      "x": 80, "y": 190, "width": 280, "height": 150,
+      "angle": 0, "strokeColor": "#059669", "backgroundColor": "#d1fae5",
+      "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid",
+      "roughness": 1, "opacity": 100, "groupIds": [], "roundness": { "type": 3 },
+      "seed": 603, "version": 1, "versionNonce": 1, "isDeleted": false,
+      "boundElements": [], "updated": 1, "link": null, "locked": false
+    },
+    {
+      "id": "lob-linear-txt",
+      "type": "text",
+      "x": 95, "y": 215, "width": 250, "height": 105,
+      "angle": 0, "strokeColor": "#064e3b", "backgroundColor": "transparent",
+      "fillStyle": "solid", "strokeWidth": 1, "strokeStyle": "solid",
+      "roughness": 1, "opacity": 100, "groupIds": [], "roundness": null,
+      "seed": 604, "version": 1, "versionNonce": 1, "isDeleted": false,
+      "boundElements": null, "updated": 1, "link": null, "locked": false,
+      "text": "Linear (Default · false)\nDense Book (sigma = 12)\n\n5.44 M_ord/s | p99.9: 626.2 ns\n267 insns · 35 branches",
+      "fontSize": 14, "fontFamily": 1,
+      "textAlign": "center", "verticalAlign": "top", "baseline": 14,
+      "containerId": null, "originalText": "Linear (Default · false)\nDense Book (sigma = 12)\n\n5.44 M_ord/s | p99.9: 626.2 ns\n267 insns · 35 branches"
+    },
+    {
+      "id": "lob-bitmap",
+      "type": "rectangle",
+      "x": 520, "y": 190, "width": 280, "height": 150,
+      "angle": 0, "strokeColor": "#d97706", "backgroundColor": "#fef3c7",
+      "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid",
+      "roughness": 1, "opacity": 100, "groupIds": [], "roundness": { "type": 3 },
+      "seed": 605, "version": 1, "versionNonce": 1, "isDeleted": false,
+      "boundElements": [], "updated": 1, "link": null, "locked": false
+    },
+    {
+      "id": "lob-bitmap-txt",
+      "type": "text",
+      "x": 535, "y": 215, "width": 250, "height": 105,
+      "angle": 0, "strokeColor": "#78350f", "backgroundColor": "transparent",
+      "fillStyle": "solid", "strokeWidth": 1, "strokeStyle": "solid",
+      "roughness": 1, "opacity": 100, "groupIds": [], "roundness": null,
+      "seed": 606, "version": 1, "versionNonce": 1, "isDeleted": false,
+      "boundElements": null, "updated": 1, "link": null, "locked": false,
+      "text": "Bitmap2L (Opt-in · true)\nSparse Book (+-300..900)\n\n24.19 M_ord/s (4.00x) | 311.6 ns\ntzcntq / lzcntq (2-level 64b)",
+      "fontSize": 14, "fontFamily": 1,
+      "textAlign": "center", "verticalAlign": "top", "baseline": 14,
+      "containerId": null, "originalText": "Bitmap2L (Opt-in · true)\nSparse Book (+-300..900)\n\n24.19 M_ord/s (4.00x) | 311.6 ns\ntzcntq / lzcntq (2-level 64b)"
+    },
+    {
+      "id": "lob-arr-l",
+      "type": "arrow",
+      "x": 380, "y": 125, "width": 130, "height": 60,
+      "angle": 0, "strokeColor": "#334155", "backgroundColor": "transparent",
+      "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid",
+      "roughness": 1, "opacity": 100, "groupIds": [], "roundness": { "type": 2 },
+      "seed": 607, "version": 1, "versionNonce": 1, "isDeleted": false,
+      "boundElements": null, "updated": 1, "link": null, "locked": false,
+      "points": [[0, 0], [-130, 60]], "lastCommittedPoint": null,
+      "startBinding": null, "endBinding": null,
+      "startArrowhead": null, "endArrowhead": "arrow"
+    },
+    {
+      "id": "lob-arr-r",
+      "type": "arrow",
+      "x": 500, "y": 125, "width": 130, "height": 60,
+      "angle": 0, "strokeColor": "#334155", "backgroundColor": "transparent",
+      "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid",
+      "roughness": 1, "opacity": 100, "groupIds": [], "roundness": { "type": 2 },
+      "seed": 608, "version": 1, "versionNonce": 1, "isDeleted": false,
+      "boundElements": null, "updated": 1, "link": null, "locked": false,
+      "points": [[0, 0], [130, 60]], "lastCommittedPoint": null,
+      "startBinding": null, "endBinding": null,
+      "startArrowhead": null, "endArrowhead": "arrow"
+    }
+  ],
+  "appState": { "viewBackgroundColor": "#ffffff" },
+  "files": {}
+}

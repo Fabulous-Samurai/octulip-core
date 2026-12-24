@@ -1,0 +1,38 @@
+direction: right
+
+hot: Hot Plane (P-Core 2 · TIME_CRITICAL · Zero-Alloc) {
+  style.fill: "#1e293b"
+  style.stroke: "#38bdf8"
+  style.stroke-width: 2
+
+  arena: PinnedMemoryArena\n(VirtualLock / mlock)
+  tma: OctahedralMemorySupervisor\n+ PetalSlabView<T>
+  engine: WorkStealingRuntime\n+ LOB::MatchBatch
+
+  arena -> tma -> engine
+}
+
+ring: Lock-Free Boundary {
+  style.fill: "#0f172a"
+  style.stroke: "#f59e0b"
+  style.stroke-width: 2
+
+  spsc: 64B POD SpscRing\n(drop = 0 · zero stall)
+}
+
+cold: Cold / Analytics Plane (E-Core 12 · BELOW_NORMAL) {
+  style.fill: "#1e293b"
+  style.stroke: "#10b981"
+  style.stroke-width: 2
+
+  duck: DuckDBTelemetryBridge\n(threads=1 · appender)
+  tracy: Tracy E2E Telemetry\nOctulipTelemetrySnapshot (C-ABI)
+  cold_arena: ColdArena / BufferShield\n& FrozenArena (RO)
+}
+
+hot.engine -> ring.spsc: push_sample
+ring.spsc -> cold.duck
+ring.spsc -> cold.tracy
+hot.tma -> cold.cold_arena: epoch rotate {
+  style.stroke-dash: 4
+}
