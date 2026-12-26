@@ -716,32 +716,6 @@ if(BUILD_BENCHMARKS)
 
   endif()
 
-  if(WIN32)
-
-    set(GRAPHICS_BENCHMARKS
-
-            chaos_window_1m
-
-            solar_system_10k_pmu
-
-            solar_interactive_sim
-
-            agario_sim
-
-        )
-
-    foreach(bench ${GRAPHICS_BENCHMARKS})
-
-      add_executable(${bench} benchmarks/${bench}.cpp)
-
-      target_link_libraries(${bench} PRIVATE
-
-          octulip octulip_compiler_flags octulip_openmp_flags opengl32 gdi32 user32)
-
-    endforeach()
-
-  endif()
-
 endif()
 
 
