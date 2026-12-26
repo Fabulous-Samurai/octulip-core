@@ -183,7 +183,7 @@ jobs:
           ctest --test-dir build-sonar -LE wcet --output-on-failure
           llvm-profdata merge -sparse build-sonar/prof/*.profraw -o build-sonar/merged.profdata
           BINS=()
-          for exe in $(find build-sonar -maxdepth 2 -type f -executable -name "test_*"); do
+          for exe in $(find build-sonar -maxdepth 2 -type f \( -executable -name "test_*" -o -name "liboctulip.so" \)); do
             BINS+=(-object "$exe")
           done
           if [ ${#BINS[@]} -gt 0 ]; then

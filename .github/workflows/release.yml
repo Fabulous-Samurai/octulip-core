@@ -1,0 +1,188 @@
+name: Octulip Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.3.1)'
+        required: false
+        default: 'v2.3.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Release (Linux ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            duckdb_pattern: release_linux_amd64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            duckdb_pattern: "*arm64*"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
+
+      - name: Install DuckDB
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "${{ matrix.duckdb_pattern }}" -o -name "*aarch64*" \) | head -n 1 || true)
+          if [ -n "$DUCKDB_DIR" ]; then
+            sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/ || true
+            sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/ || true
+            sudo ldconfig
+          else
+            echo "DuckDB shared libs not found for ${{ matrix.arch }}; continuing without optional DuckDB C API"
+          fi
+
+      - name: Configure & Build (Release)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-rel -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DBUILD_EXAMPLES=ON \
+            -DOCTULIP_EXT_FLIGHT_TELEMETRY=OFF
+          cmake --build build-rel --parallel
+
+      - name: Stage & Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          PKG="octulip-${TAG}-linux-${{ matrix.arch }}"
+          mkdir -p "dist/${PKG}"
+          cmake --install build-rel --prefix "dist/${PKG}"
+          if [ -f build-rel/quickstart ]; then
+            mkdir -p "dist/${PKG}/bin"
+            cp build-rel/quickstart "dist/${PKG}/bin/"
+          fi
+          [ -f README.md ] && cp README.md "dist/${PKG}/"
+          [ -f LICENSE ] && cp LICENSE "dist/${PKG}/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Release (Windows x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-highway
+            mingw-w64-ucrt-x86_64-sqlite3
+            zip
+
+      - name: Configure & Build (Release)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-rel -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DBUILD_EXAMPLES=ON \
+            -DOCTULIP_EXT_FLIGHT_TELEMETRY=OFF
+          cmake --build build-rel --parallel
+
+      - name: Stage & Package
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          PKG="octulip-${TAG}-windows-x86_64"
+          mkdir -p "dist/${PKG}"
+          cmake --install build-rel --prefix "dist/${PKG}"
+          if [ -f build-rel/quickstart.exe ]; then
+            mkdir -p "dist/${PKG}/bin"
+            cp build-rel/quickstart.exe "dist/${PKG}/bin/"
+          fi
+          [ -f README.md ] && cp README.md "dist/${PKG}/"
+          [ -f LICENSE ] && cp LICENSE "dist/${PKG}/"
+          (cd dist && zip -r "${PKG}.zip" "${PKG}")
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [ build-linux, build-windows ]
+    runs-on: ubuntu-24.04
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd release-assets
+          ls -la
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: "Octulip ${{ github.event.inputs.tag || github.ref_name }}"
+          generate_release_notes: true
+          body: |
+            Prebuilt Release packages for **Windows (`x86_64`)**, **Linux (`x86_64`)**, and **Linux (`aarch64`)**.
+
+            ### Assets
+            - `octulip-<tag>-windows-x86_64.zip` — Windows UCRT64 shared library (`liboctulip.dll`), C/C++ headers, CMake config, `bin/quickstart.exe`
+            - `octulip-<tag>-linux-x86_64.tar.gz` — Linux x86_64 shared library (`liboctulip.so`), C/C++ headers, CMake config, `bin/quickstart`
+            - `octulip-<tag>-linux-aarch64.tar.gz` — Linux ARM64 shared library (`liboctulip.so`), C/C++ headers, CMake config, `bin/quickstart`
+            - `SHA256SUMS.txt` — SHA-256 verification checksums
+
+            ### Quick Verify
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```
+          files: |
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt

@@ -5,9 +5,11 @@
 #include <memory>
 #include <thread>
 
+#include "core/chase_lev_deque.h"
 #include "core/work_stealing_runtime.h"
 #include "include/telemetry/octulip_trace.h"
 #include "protocol/reorder_buffer.hpp"
+#include "storage/hybrid_engine.hpp"
 #include "supervisor/epoch_guard.hpp"
 #include "supervisor/memory_supervisor.hpp"
 #include "supervisor/topology_matrix.hpp"
@@ -162,4 +164,53 @@ TEST(CoverageGapsTest, EpochGuardBackoffBranches) {
     auto* slot = octulip::supervisor::EpochGuard::acquire_feed_lossless(*sup, 0);
     ASSERT_NE(slot, nullptr);
     releaser.join();
+}
+
+TEST(CoverageGapsTest, RingAndDequeValidation) {
+    using octulip::core::BoundedMpmcRing;
+    using octulip::core::ChaseLevDeque;
+    using octulip::core::OctulipTask;
+
+    EXPECT_THROW((BoundedMpmcRing<int>(3)), std::invalid_argument);
+    EXPECT_THROW(ChaseLevDeque(3), std::invalid_argument);
+
+    ChaseLevDeque dq(4);
+    OctulipTask task{};
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_TRUE(dq.push(task));
+    }
+    EXPECT_FALSE(dq.push(task));
+}
+
+TEST(CoverageGapsTest, HybridEngineAnalyticalQueries) {
+    octulip::storage::HybridDatabaseEngine db;
+    EXPECT_TRUE(db.execute_query("SELECT a FROM t GROUP BY a").routed_to_duckdb);
+    EXPECT_TRUE(db.execute_query("SELECT SUM(a) FROM t").routed_to_duckdb);
+    EXPECT_FALSE(db.execute_query("INSERT INTO t VALUES (1)").routed_to_duckdb);
+}
+
+TEST(CoverageGapsTest, EpochGuardGrainHarvestBackoff) {
+    auto sup = std::make_unique<octulip::supervisor::OctahedralMemorySupervisor>();
+    ASSERT_TRUE(sup->initialize(4));
+
+    // No ready slot yet: acquire_grain_lossless must spin-backoff until producer commits.
+    std::thread producer([&sup]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        ASSERT_NE(sup->grant_feed_slot(0), nullptr);
+        sup->commit_feed(0, 8);
+    });
+    auto* grain = octulip::supervisor::EpochGuard::acquire_grain_lossless(*sup, 0);
+    ASSERT_NE(grain, nullptr);
+    producer.join();
+
+    // No harvested slot yet: acquire_harvest_lossless must spin-backoff until grain commits.
+    std::thread harvester([&sup]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        sup->commit_grain(0);
+    });
+    auto* harvest = octulip::supervisor::EpochGuard::acquire_harvest_lossless(*sup, 0);
+    ASSERT_NE(harvest, nullptr);
+    harvester.join();
+
+    octulip::supervisor::EpochGuard::release_harvest_lossless(*sup, 0);
 }

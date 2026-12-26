@@ -203,9 +203,9 @@ bool try_swap_with_neighbor(uint8_t pool_id, Tulip& tulip, int petal_idx) noexce
 
 bool release_harvest_slot(uint8_t pool_id) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return false;
-        if (bridge_lease_count_[pool_id].load(std::memory_order_acquire) > 0) {
-            return false;
-        }
+    if (bridge_lease_count_[pool_id].load(std::memory_order_acquire) > 0) {
+        return false;
+    }
     Tulip& tulip = tulips_[pool_id];
 
     for (int i = 0; i < 3; ++i) {
@@ -273,6 +273,7 @@ void bridge_harvest_release(uint8_t local_pool, uint8_t edge_idx, uint64_t targe
         uint32_t cur = leases.load(std::memory_order_acquire);
         while (cur > 0 && !leases.compare_exchange_weak(
                 cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            // Retry CAS until lease count is decremented or reaches zero.
         }
         release_harvest_slot(local_pool);
     }

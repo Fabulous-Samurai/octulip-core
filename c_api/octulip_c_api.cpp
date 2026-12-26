@@ -139,7 +139,8 @@ OCTULIP_API OctulipHandle octulip_create(void) {
     }
 
     ctx->io_pump.reset(pump_res.value());
-    ctx->io_pump->start();
+    // Do not start io_pump eagerly: octulip_pop_packet() is the caller-driven
+    // consumer of ctx->ring_buffer; a background consumer steals in-flight packets.
 
     return static_cast<OctulipHandle>(ctx);
 }
