@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 #include "../c_api/octulip_c_api.h"
-#include <immintrin.h>
 #include <thread>
 #include <vector>
 #include <atomic>

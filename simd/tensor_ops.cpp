@@ -14,8 +14,8 @@ namespace hn = hwy::HWY_NAMESPACE;
 
 // 1. RMSNorm Vektörize Çekirdeği
 void KernelRMSNorm(
-    float* HWY_RESTRICT out,
-    const float* HWY_RESTRICT in,
+    float* out,
+    const float* in,
     const float* HWY_RESTRICT weight,
     size_t dim,
     float eps
@@ -27,7 +27,7 @@ void KernelRMSNorm(
     auto sum_sq_vec = hn::Zero(d);
     size_t i = 0;
     for (; i + N <= dim; i += N) {
-        const auto x = hn::Load(d, in + i);
+        const auto x = hn::LoadU(d, in + i);
         sum_sq_vec = hn::MulAdd(x, x, sum_sq_vec);
     }
     float sum_sq = hn::ReduceSum(d, sum_sq_vec);
@@ -44,10 +44,10 @@ void KernelRMSNorm(
     // Normalizasyon ve ağırlık ölçekleme
     i = 0;
     for (; i + N <= dim; i += N) {
-        const auto x = hn::Load(d, in + i);
-        const auto w = hn::Load(d, weight + i);
+        const auto x = hn::LoadU(d, in + i);
+        const auto w = hn::LoadU(d, weight + i);
         const auto norm = hn::Mul(hn::Mul(x, inv_rms_vec), w);
-        hn::Store(norm, d, out + i);
+        hn::StoreU(norm, d, out + i);
     }
     for (; i < dim; ++i) {
         out[i] = (in[i] * inv_rms) * weight[i];
@@ -72,8 +72,8 @@ void KernelGemvF32(
 
         size_t c = 0;
         for (; c + N <= cols_k; c += N) {
-            const auto va = hn::Load(d, row_a + c);
-            const auto vx = hn::Load(d, vec_x + c);
+            const auto va = hn::LoadU(d, row_a + c);
+            const auto vx = hn::LoadU(d, vec_x + c);
             acc = hn::MulAdd(va, vx, acc);
         }
 
