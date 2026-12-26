@@ -1,0 +1,45 @@
+# Build directories & artifacts
+build/
+build-*/
+release-pkg/
+*.exe
+*.dll
+*.so
+*.a
+*.lib
+*.pdb
+
+# Local databases & telemetry dumps
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.duckdb
+*.duckdb.wal
+*.db
+*.db-wal
+*.db-shm
+telemetry_data/
+
+# TLA+ TLC Trace Output Files
+*_TTrace_*.tla
+*.tla.bak
+specs/states/
+specs/*_TTrace_*.bin
+*.st
+
+# Profilers, scanners & local IDE caches
+.sonar/
+.scannerwork/
+.openidea/
+.cache/
+tools/tracy-src/
+tools/tracy-src.zip
+tools/trace.tracy
+traces/
+**/__pycache__/
+*.pyc
+
+# Keygen ve üretilen keyler — ASLA commit edilmez
+tools/octulip_keygen.cpp
+generated-keys-*.txt
+build/keygen.exe

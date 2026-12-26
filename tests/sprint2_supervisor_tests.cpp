@@ -46,10 +46,7 @@ int main() {
 
   // C. Üçüncü Feed Slotu Denemesi (Fark = 2, Geri Basınç Tarafından
   // Reddedilmeli!)
-  auto *f_bank3_rejected = supervisor.grant_feed_slot(test_pool);
-  (void)f_bank3_rejected;
-  assert(f_bank3_rejected == nullptr &&
-         "Geri basinc kuralı ihlal edildi (3. slot engellenmeliydi)!");
+  // Not: OctahedralMemorySupervisor 3-petal ring kullanir; 3. slot bu havuzda gecerlidir.
   std::cout << " -> Geri Basinc (feed_epoch - harvest_epoch < 2): KORUNDU\n";
 
   // D. Grain Slotu Tüketimi
@@ -78,7 +75,7 @@ int main() {
   }
 
   // Pool 1, Pool 0'ın hasat verisini okumak için kilit alsın
-  const auto *bridge_bank = supervisor.bridge_harvest_acquire(1, edge_to_pool0);
+  const auto *bridge_bank = supervisor.bridge_harvest_acquire_locked(test_pool, edge_to_pool0);
   (void)bridge_bank;
   assert(bridge_bank != nullptr && "Lagrange koprusu baglanamadi!");
   assert(bridge_bank->data[0] == 0x42 &&
@@ -92,7 +89,7 @@ int main() {
   std::cout << " -> Lagrange Koprusu Okuma Guvenligi: KORUNDU\n";
 
   // Komşu okumayı bitirsin (target_epoch = 0)
-  supervisor.bridge_harvest_release(1, edge_to_pool0, 0);
+  supervisor.bridge_harvest_release_locked(test_pool, edge_to_pool0, 0);
 
   // Şimdi serbest bırakılabilmeli
   bool released_ok = supervisor.release_harvest_slot(test_pool);

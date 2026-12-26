@@ -85,9 +85,7 @@ class CoreRuntimeEngine {
         // 1. Tum tulip petalleri + ilk slab banklari icin tek blok kilitli RAM tahsisi
         const size_t total_banks =
         core::POOL_COUNT * (core::PETALS_PER_POOL + cfg_.initial_slab_banks_per_pool);
-        const size_t arena_bytes = total_banks * core::BANK_PAGE_SIZE;
-
-        if (!pinned_arena_.allocate(arena_bytes)) {
+        if (const size_t arena_bytes = total_banks * core::BANK_PAGE_SIZE; !pinned_arena_.allocate(arena_bytes)) {
             return false;
         }
 

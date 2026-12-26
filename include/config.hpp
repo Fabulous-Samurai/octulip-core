@@ -4,7 +4,25 @@
 #include <cstdint>
 #include <atomic>
 
-#if defined(_MSC_VER)
+#if defined(__x86_64__) || defined(_M_X64)
+    #if defined(_MSC_VER)
+        #include <intrin.h>
+    #else
+        #include <immintrin.h>
+    #endif
+    #define OCTULIP_CPU_PAUSE() _mm_pause()
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    #if defined(_MSC_VER)
+        #include <intrin.h>
+        #define OCTULIP_CPU_PAUSE() __yield()
+    #else
+        #define OCTULIP_CPU_PAUSE() __asm__ __volatile__("yield" ::: "memory")
+    #endif
+#else
+    #define OCTULIP_CPU_PAUSE() ((void)0)
+#endif
+
+#if defined(_MSC_VER) && !defined(__x86_64__) && !defined(_M_X64) && !defined(__aarch64__) && !defined(_M_ARM64)
     #include <intrin.h>
 #endif
 
@@ -39,21 +57,7 @@ inline void memory_signal_fence() noexcept {
 
 // Lossless mod için işlemci dostu mikro duraklatma (PAUSE / YIELD)
 inline void cpu_relax() noexcept {
-#if defined(__x86_64__) || defined(_M_X64)
-    #if defined(__GNUC__) || defined(__clang__)
-        asm volatile("pause" ::: "memory");
-    #elif defined(_MSC_VER)
-        _mm_pause();
-    #endif
-#elif defined(__aarch64__) || defined(_M_ARM64)
-    #if defined(__GNUC__) || defined(__clang__)
-        asm volatile("yield" ::: "memory");
-    #elif defined(_MSC_VER)
-        __yield();
-    #endif
-#else
-    memory_signal_fence();
-#endif
+    OCTULIP_CPU_PAUSE();
 }
 
 } // namespace octulip::core

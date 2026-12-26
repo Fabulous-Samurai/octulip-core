@@ -84,8 +84,7 @@ extern "C" {
 // olarak kullanılamaz).
 OCTULIP_API bool octulip_verify_license(const char* license_key) {
     if (!license_key) return false;
-    const auto info = octulip::security::LicenseManager::verify_full(license_key);
-    if (info.valid) {
+    if (const auto info = octulip::security::LicenseManager::verify_full(license_key); info.valid) {
         g_license_validated.store(true, std::memory_order_relaxed);
         g_license_tier.store(static_cast<int32_t>(info.tier), std::memory_order_relaxed);
         return true;
@@ -362,11 +361,9 @@ OCTULIP_API bool octulip_decrypt_packet(OctulipPacket* packet, uint64_t key_low,
     auto* cell = reinterpret_cast<octulip::security::SecureCacheCell*>(packet);
     alignas(64) uint8_t dst_buf[48];
 
-    bool valid = octulip::security::HardenedCodec::decode_cell(
+    if (bool valid = octulip::security::HardenedCodec::decode_cell(
         *cell, dst_buf, key_low, key_high
-    );
-
-    if (valid) [[likely]] {
+    ); valid) [[likely]] {
         std::memcpy(cell->payload.raw, dst_buf, 48);
         secure_memzero(dst_buf, sizeof(dst_buf));
         return true;

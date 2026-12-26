@@ -145,7 +145,9 @@
       constexpr ~ScopedTimerResolution1ms() noexcept = default;
   };
 
-  inline constexpr void set_thread_name(const char*) noexcept {}
+  inline constexpr void set_thread_name(const char*) noexcept {
+      // Intentional no-op when TRACY_ENABLE is not defined.
+  }
 
   } // namespace octulip::trace
 

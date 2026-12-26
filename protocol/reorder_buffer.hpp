@@ -39,10 +39,9 @@ public:
     // Dönen değer: Paket pencere sınırları içinde başarıyla kabul edildi mi?
     [[nodiscard]] bool receive_packet(const security::SecureCacheCell& cell) noexcept {
         const uint32_t seq = cell.header.sequence_id;
-        const uint32_t expected = expected_seq_.load(std::memory_order_acquire);
 
         // TLA+ Kuralı: seq >= expected && seq < expected + WindowSize
-        if (seq < expected || seq >= expected + WINDOW_SIZE) {
+        if (const uint32_t expected = expected_seq_.load(std::memory_order_acquire); seq < expected || seq >= expected + WINDOW_SIZE) {
             return false; // Pencere dışı veya bayat paket
         }
 
@@ -50,8 +49,7 @@ public:
         Slot& target_slot = buffer_[slot_idx];
 
         // Slot yalnizca Empty durumundaysa tek bir atomik CAS ile sahiplen
-        uint8_t expected_state = static_cast<uint8_t>(SlotState::Empty);
-        if (!target_slot.state.compare_exchange_strong(
+        if (uint8_t expected_state = static_cast<uint8_t>(SlotState::Empty); !target_slot.state.compare_exchange_strong(
                 expected_state,
                 static_cast<uint8_t>(SlotState::Writing),
                 std::memory_order_acquire,
@@ -74,8 +72,7 @@ public:
         const size_t slot_idx = expected & MASK;
         Slot& target_slot = buffer_[slot_idx];
 
-        uint8_t expected_state = static_cast<uint8_t>(SlotState::Ready);
-        if (!target_slot.state.compare_exchange_strong(
+        if (uint8_t expected_state = static_cast<uint8_t>(SlotState::Ready); !target_slot.state.compare_exchange_strong(
                 expected_state,
                 static_cast<uint8_t>(SlotState::Reading),
                 std::memory_order_acquire,

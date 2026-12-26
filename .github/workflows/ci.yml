@@ -34,8 +34,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Install dependencies
         run: |
@@ -72,6 +70,65 @@ jobs:
           ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
           TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
+          OCTULIP_WCET_SKIP_GATES: "1"
+        run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure
+
+  arm64:
+    name: Linux ARM64 (ubuntu-24.04-arm · FlightTelemetry ${{ matrix.ext }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ext: "OFF"
+            build_dir: build-arm64-off
+            ext_flag: "OFF"
+            ext_test_flag: "OFF"
+          - ext: "ON"
+            build_dir: build-arm64-on
+            ext_flag: "ON"
+            ext_test_flag: "ON"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
+
+      - name: Install DuckDB (arm64)
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "*arm64*" -o -name "*aarch64*" \) | head -n 1 || true)
+          if [ -n "$DUCKDB_DIR" ]; then
+            sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/ || true
+            sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/ || true
+            sudo ldconfig
+          else
+            echo "DuckDB arm64 shared libs not found; continuing without optional DuckDB C API"
+          fi
+
+      - name: Configure (Release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B ${{ matrix.build_dir }} -G Ninja \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON \
+            -DOCTULIP_EXT_FLIGHT_TELEMETRY=${{ matrix.ext_flag }} \
+            -DOCTULIP_EXT_FLIGHT_TELEMETRY_TESTS=${{ matrix.ext_test_flag }}
+
+      - name: Build
+        run: cmake --build ${{ matrix.build_dir }} --parallel
+
+      - name: Test (exclude WCET)
+        env:
+          OCTULIP_WCET_SKIP_GATES: "1"
         run: ctest --test-dir ${{ matrix.build_dir }} -LE wcet --output-on-failure
 
   sonarcloud:
@@ -83,12 +140,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: recursive
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
+          sudo apt-get install -y cmake ninja-build clang llvm libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
 
       - name: Install DuckDB
         run: |
@@ -106,12 +162,35 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build-sonar -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping -O1" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate" \
+            -DBUILD_TESTING=ON
 
       - name: Build
         run: cmake --build build-sonar --parallel
+
+      - name: Run tests & generate LLVM coverage
+        env:
+          OCTULIP_WCET_SKIP_GATES: "1"
+          LLVM_PROFILE_FILE: "build-sonar/prof/%p.profraw"
+        run: |
+          set -euo pipefail
+          mkdir -p build-sonar/prof
+          ctest --test-dir build-sonar -LE wcet --output-on-failure
+          llvm-profdata merge -sparse build-sonar/prof/*.profraw -o build-sonar/merged.profdata
+          BINS=()
+          for exe in $(find build-sonar -maxdepth 2 -type f -executable -name "test_*"); do
+            BINS+=(-object "$exe")
+          done
+          if [ ${#BINS[@]} -gt 0 ]; then
+            llvm-cov show "${BINS[@]}" -instr-profile=build-sonar/merged.profdata \
+              -ignore-filename-regex="(third_party|tests|build-sonar)/" \
+              > build-sonar/coverage.txt
+          fi
 
       - name: SonarCloud Scan
         uses: SonarSource/sonarqube-scan-action@v5

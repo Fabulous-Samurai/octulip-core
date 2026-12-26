@@ -12,6 +12,7 @@ int main() {
     std::cout << "  OCTULIP 1.0.0 CANDIDATE: END-TO-END PIPELINE STRESS TEST\n";
     std::cout << "==========================================================\n\n";
 
+    assert(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
     OctulipHandle engine = octulip_create();
     assert(engine != nullptr);
 

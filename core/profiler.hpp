@@ -78,8 +78,7 @@ public:
             return *current_thread_buffer_;
         }
 
-        uint32_t idx = get().thread_index_.fetch_add(1, std::memory_order_relaxed);
-        if (idx < MAX_THREADS) {
+        if (uint32_t idx = get().thread_index_.fetch_add(1, std::memory_order_relaxed); idx < MAX_THREADS) {
             auto buf = std::make_unique<ThreadBuffer>();
             buf->thread_id = idx;
             std::strncpy(buf->name, name, 31);

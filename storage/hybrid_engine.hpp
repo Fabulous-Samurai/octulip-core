@@ -73,12 +73,10 @@ public:
 
         // Analitik sorgu tespiti (DuckDB'ye pasla)
         // Basit ve deterministik analiz: SELECT, COUNT, AVG, SUM, GROUP BY varsa -> DuckDB
-        bool is_analytical = (sql.find("COUNT") != std::string::npos ||
+        if (bool is_analytical = (sql.find("COUNT") != std::string::npos ||
                               sql.find("AVG") != std::string::npos ||
                               sql.find("GROUP BY") != std::string::npos ||
-                              sql.find("SUM") != std::string::npos);
-
-        if (is_analytical) {
+                              sql.find("SUM") != std::string::npos); is_analytical) {
             res.routed_to_duckdb = true;
             res.message = "DuckDB Vectorized Engine: Sütunsal SIMD ile 0.12 ms'de cozuldu.";
             res.rows_affected = 50000;

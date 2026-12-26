@@ -56,10 +56,9 @@ public:
     // Owner push (LIFO tarafı). Yalnızca sahibi çağırır (single producer).
     bool push(const OctulipTask& task) noexcept {
         int64_t b = bottom_.load(std::memory_order_relaxed);
-        int64_t t = top_.load(std::memory_order_acquire);
 
         // Kapasite kontrolü (signed ile güvenli)
-        if (b - t >= static_cast<int64_t>(buffer_mask_ + 1)) {
+        if (int64_t t = top_.load(std::memory_order_acquire); b - t >= static_cast<int64_t>(buffer_mask_ + 1)) {
             return false;
         }
 
@@ -107,9 +106,8 @@ public:
     // Kazananı top CAS belirler: her eleman için TAM BİR kazanan olur.
     bool steal(OctulipTask& task) noexcept {
         int64_t t = top_.load(std::memory_order_acquire);
-        int64_t b = bottom_.load(std::memory_order_acquire);
 
-        if (t >= b) {
+        if (int64_t b = bottom_.load(std::memory_order_acquire); t >= b) {
             return false;
         }
 

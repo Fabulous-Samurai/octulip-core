@@ -26,8 +26,7 @@ private:
 
       // ReorderBuffer'dan commit edilmiş verileri çekmeye çalış
       // (commit_next fonksiyonun thread-safe olduğunu varsayıyoruz)
-      auto committed = ring_buffer_.commit_next();
-      if (committed.has_value()) {
+      if (auto committed = ring_buffer_.commit_next(); committed.has_value()) {
         (void)db_.ingest_record(committed.value());
         wrote_to_db = true;
       }

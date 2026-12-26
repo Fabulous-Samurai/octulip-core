@@ -65,8 +65,7 @@ class SpscRing {
 
     bool push(const T& item) noexcept {
         const uint64_t tail = tail_;
-        const uint64_t head = std::atomic_ref<uint64_t>(head_).load(std::memory_order_acquire);
-        if (tail - head >= slots_.size()) return false;
+        if (const uint64_t head = std::atomic_ref<uint64_t>(head_).load(std::memory_order_acquire); tail - head >= slots_.size()) return false;
 
         slots_[tail & mask_] = item;
         std::atomic_ref<uint64_t>(tail_).store(tail + 1, std::memory_order_release);
@@ -75,8 +74,7 @@ class SpscRing {
 
     bool pop(T& out) noexcept {
         const uint64_t head = head_;
-        const uint64_t tail = std::atomic_ref<uint64_t>(tail_).load(std::memory_order_acquire);
-        if (head == tail) return false;
+        if (const uint64_t tail = std::atomic_ref<uint64_t>(tail_).load(std::memory_order_acquire); head == tail) return false;
 
         out = slots_[head & mask_];
         std::atomic_ref<uint64_t>(head_).store(head + 1, std::memory_order_release);
@@ -148,6 +146,15 @@ class DuckDBTelemetryBridge {
             }
             duckdb_destroy_result(&res);
         }
+
+        if (duckdb_appender_create(con_, nullptr, "ram_perf_telemetry", &appender_) == DuckDBError) {
+            if (appender_) { duckdb_appender_destroy(&appender_); appender_ = nullptr; }
+            duckdb_disconnect(&con_);
+            duckdb_close(&db_);
+            con_ = nullptr;
+            db_ = nullptr;
+            return false;
+        }
         #endif
 
         std::atomic_ref<uint32_t>(running_).store(1, std::memory_order_release);
@@ -159,6 +166,11 @@ class DuckDBTelemetryBridge {
         if (std::atomic_ref<uint32_t>(running_).exchange(0, std::memory_order_acq_rel) == 0) return;
         if (io_thread_.joinable()) io_thread_.join();
         #if OCTULIP_HAS_DUCKDB_C_API
+        if (appender_) {
+            duckdb_appender_flush(appender_);
+            duckdb_appender_destroy(&appender_);
+            appender_ = nullptr;
+        }
         if (con_) { duckdb_disconnect(&con_); con_ = nullptr; }
         if (db_)  { duckdb_close(&db_);       db_  = nullptr; }
         #endif
@@ -239,27 +251,22 @@ class DuckDBTelemetryBridge {
     void flush_batch(const std::vector<TelemetrySample>& batch) noexcept {
         if (batch.empty()) return;
         #if OCTULIP_HAS_DUCKDB_C_API
-        duckdb_appender appender = nullptr;
-        if (duckdb_appender_create(con_, nullptr, "ram_perf_telemetry", &appender) == DuckDBError) {
-            if (appender) duckdb_appender_destroy(&appender);
-            return;
-        }
+        if (!appender_) return;
         for (const auto& s : batch) {
-            duckdb_append_uint64(appender, s.timestamp_ns);
-            duckdb_append_uint64(appender, s.tasks_executed);
-            duckdb_append_uint64(appender, s.tasks_stolen);
-            duckdb_append_uint64(appender, s.failed_steals);
-            duckdb_append_uint64(appender, s.supervisor_active_bytes);
-            duckdb_append_uint64(appender, s.supervisor_capacity_bytes);
-            duckdb_append_uint16(appender, s.alloc_misses);
-            duckdb_append_uint16(appender, s.sentinel_isolations);
-            duckdb_append_int32(appender,  s.bandit_arm);
-            duckdb_append_float(appender,  s.p99_latency_us);
-            duckdb_append_float(appender,  s.bandit_reward);
-            duckdb_appender_end_row(appender);
+            duckdb_append_uint64(appender_, s.timestamp_ns);
+            duckdb_append_uint64(appender_, s.tasks_executed);
+            duckdb_append_uint64(appender_, s.tasks_stolen);
+            duckdb_append_uint64(appender_, s.failed_steals);
+            duckdb_append_uint64(appender_, s.supervisor_active_bytes);
+            duckdb_append_uint64(appender_, s.supervisor_capacity_bytes);
+            duckdb_append_uint16(appender_, s.alloc_misses);
+            duckdb_append_uint16(appender_, s.sentinel_isolations);
+            duckdb_append_int32(appender_,  s.bandit_arm);
+            duckdb_append_float(appender_,  s.p99_latency_us);
+            duckdb_append_float(appender_,  s.bandit_reward);
+            duckdb_appender_end_row(appender_);
         }
-        duckdb_appender_flush(appender);
-        duckdb_appender_destroy(&appender);
+        duckdb_appender_flush(appender_);
         #endif
         std::atomic_ref<uint64_t>(persisted_samples_).fetch_add(batch.size(), std::memory_order_relaxed);
     }
@@ -293,6 +300,7 @@ class DuckDBTelemetryBridge {
     #if OCTULIP_HAS_DUCKDB_C_API
     duckdb_database   db_{nullptr};
     duckdb_connection con_{nullptr};
+    duckdb_appender   appender_{nullptr};
     #endif
 };
 

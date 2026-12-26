@@ -26,8 +26,7 @@ class EpochGuard {
     {
         uint32_t pauses = 1;
         while (true) {
-            auto* slot = supervisor.grant_feed_slot(pool_id);
-            if (slot != nullptr) return slot;
+            if (auto* slot = supervisor.grant_feed_slot(pool_id); slot != nullptr) return slot;
             backoff(pauses);
         }
     }
@@ -37,8 +36,7 @@ class EpochGuard {
     {
         uint32_t pauses = 1;
         while (true) {
-            auto* slot = supervisor.grant_grain_slot(pool_id);
-            if (slot != nullptr) return slot;
+            if (auto* slot = supervisor.grant_grain_slot(pool_id); slot != nullptr) return slot;
             backoff(pauses);
         }
     }
@@ -48,8 +46,7 @@ class EpochGuard {
     {
         uint32_t pauses = 1;
         while (true) {
-            auto* slot = supervisor.grant_harvest_slot(pool_id);
-            if (slot != nullptr) return slot;
+            if (auto* slot = supervisor.grant_harvest_slot(pool_id); slot != nullptr) return slot;
             backoff(pauses);
         }
     }

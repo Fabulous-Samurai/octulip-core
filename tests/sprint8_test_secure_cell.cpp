@@ -51,9 +51,7 @@ int main() {
     // Bozulma (tampering) testi: Payload içindeki 1 biti değiştir
     cell.payload.raw[10] ^= 0x01;
     [[maybe_unused]] bool tamper_detected = !HardenedCodec::decode_cell(cell, decoded_payload, key_low, key_high);
-    #if defined(OCTULIP_ARCH_X86)
     assert(tamper_detected == true);
-    #endif
     std::cout << "  -> Constant-Time HardenedCodec & Tamper Detection: BASARILI\n";
 
     // 4. Mikro Hız Testi (1 Milyon Hücre Dönüşümü)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "include/config.hpp"
 #include <atomic>
 #include <cstdint>
 #include <vector>
@@ -7,7 +8,6 @@
 #include <memory>
 #include <optional>
 #include <random>
-#include <immintrin.h>
 
 namespace octulip::concurrency {
 
@@ -102,7 +102,7 @@ private:
                 task->exec(task->bank_id, task->start_idx, task->count, task->user_data);
                 finished_tasks_.fetch_add(1, std::memory_order_relaxed);
             } else {
-                _mm_pause();
+                OCTULIP_CPU_PAUSE();
             }
         }
     }
