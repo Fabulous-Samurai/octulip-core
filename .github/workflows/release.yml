@@ -110,6 +110,7 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-highway
             mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-duckdb
             zip
 
       - name: Configure & Build (Release)
