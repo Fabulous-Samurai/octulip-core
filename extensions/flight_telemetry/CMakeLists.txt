@@ -29,6 +29,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/flight_dump_reader.cpp")
     if(DEFINED DUCKDB_INCLUDE_DIR AND DUCKDB_INCLUDE_DIR)
         target_include_directories(octulip_flight_dump_reader PRIVATE ${DUCKDB_INCLUDE_DIR})
     endif()
+    if(DEFINED DUCKDB_LIB AND DUCKDB_LIB AND DEFINED DUCKDB_INCLUDE_DIR AND DUCKDB_INCLUDE_DIR)
+        target_compile_definitions(octulip_flight_dump_reader PRIVATE OCTULIP_FLIGHT_READER_HAS_DUCKDB=1)
+    endif()
 endif()
 
 if(OCTULIP_EXT_FLIGHT_TELEMETRY_TESTS)
@@ -43,6 +46,27 @@ if(OCTULIP_EXT_FLIGHT_TELEMETRY_TESTS)
         )
         add_test(NAME FlightTelemetry COMMAND test_flight_telemetry)
         set_tests_properties(FlightTelemetry PROPERTIES LABELS "fast;telemetry")
+
+        if(TARGET octulip_flight_dump_reader AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_flight_dump_reader.cpp")
+            add_executable(test_flight_dump_reader tests/test_flight_dump_reader.cpp)
+            target_link_libraries(test_flight_dump_reader PRIVATE
+                Octulip::FlightTelemetry
+                octulip_compiler_flags
+                GTest::gtest
+                GTest::gtest_main
+            )
+            target_compile_definitions(test_flight_dump_reader PRIVATE
+                OCTULIP_FLIGHT_READER_BIN="$<TARGET_FILE:octulip_flight_dump_reader>"
+            )
+            if(DEFINED DUCKDB_LIB AND DUCKDB_LIB AND DEFINED DUCKDB_INCLUDE_DIR AND DUCKDB_INCLUDE_DIR)
+                target_link_libraries(test_flight_dump_reader PRIVATE ${DUCKDB_LIB})
+                target_include_directories(test_flight_dump_reader PRIVATE ${DUCKDB_INCLUDE_DIR})
+                target_compile_definitions(test_flight_dump_reader PRIVATE OCTULIP_FLIGHT_READER_HAS_DUCKDB=1)
+            endif()
+            add_dependencies(test_flight_dump_reader octulip_flight_dump_reader)
+            add_test(NAME FlightDumpReaderIntegrity COMMAND test_flight_dump_reader)
+            set_tests_properties(FlightDumpReaderIntegrity PROPERTIES LABELS "fast;telemetry")
+        endif()
 
         if(EXISTS "${CMAKE_SOURCE_DIR}/tests/test_octulip_regression_suite.cpp")
             add_executable(test_octulip_regression_suite ${CMAKE_SOURCE_DIR}/tests/test_octulip_regression_suite.cpp)
