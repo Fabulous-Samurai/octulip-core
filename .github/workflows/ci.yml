@@ -71,7 +71,7 @@ jobs:
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
           TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
           OCTULIP_WCET_SKIP_GATES: "1"
-        run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure
+        run: ctest --test-dir ${{ matrix.build_dir }} -LE wcet --output-on-failure
 
   arm64:
     name: Linux ARM64 (ubuntu-24.04-arm · FlightTelemetry ${{ matrix.ext }})

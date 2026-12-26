@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 #if defined(_WIN32)
     #include "../core/win_compat.h"
@@ -33,8 +34,8 @@ int main() {
     enable_utf8_console();
     std::cout << "[Octulip] Sprint 5: Tensor & AI Çıkarım Pipeline Testi Başlatılıyor...\n";
 
-    octulip::supervisor::OctahedralMemorySupervisor supervisor;
-    OCTU_CHECK(supervisor.initialize(), "Supervisor başlatılamadı!");
+    auto supervisor = std::make_unique<octulip::supervisor::OctahedralMemorySupervisor>();
+    OCTU_CHECK(supervisor->initialize(), "Supervisor başlatılamadı!");
 
     // LLM Gömme / Gizli Durum Boyutları (16 KB Bank içine sığar)
     constexpr size_t DIM = 512;      // 2 KB float vektör
@@ -75,24 +76,24 @@ int main() {
 
     for (size_t iter = 0; iter < ITERATIONS; ++iter) {
         // --- FEED: girdiyi bank içine yerleştir (0->1->2) ---
-        auto* bank1 = octulip::supervisor::EpochGuard::acquire_feed_lossless(supervisor, layer1_pool);
+        auto* bank1 = octulip::supervisor::EpochGuard::acquire_feed_lossless(*supervisor, layer1_pool);
         OCTU_CHECK(bank1 != nullptr, "feed slotu alınamadı (iter " << iter << ")");
         auto* bank1_floats = reinterpret_cast<float*>(bank1->data);
         for (size_t i = 0; i < DIM; ++i) bank1_floats[i] = input_tokens[i];
-        supervisor.commit_feed(layer1_pool, static_cast<uint32_t>(DIM * sizeof(float)));
+        supervisor->commit_feed(layer1_pool, static_cast<uint32_t>(DIM * sizeof(float)));
 
         // --- GRAIN: yerinde RMSNorm + GEMV (2->3->4) ---
         // GEMV çıktısı bank içinde DIM ofsetine yazılır (toplam 576 float < 16KB)
-        auto* g1 = octulip::supervisor::EpochGuard::acquire_grain_lossless(supervisor, layer1_pool);
+        auto* g1 = octulip::supervisor::EpochGuard::acquire_grain_lossless(*supervisor, layer1_pool);
         OCTU_CHECK(g1 != nullptr, "grain slotu alınamadı (iter " << iter << ")");
         auto* g1_floats = reinterpret_cast<float*>(g1->data);
         octulip::simd::apply_rmsnorm(g1_floats, g1_floats, rms_weights.data(), DIM);
         octulip::simd::apply_gemv_f32(g1_floats + DIM, proj_matrix.data(),
                                       g1_floats, bias.data(), ROWS_M, COLS_K);
-        supervisor.commit_grain(layer1_pool);
+        supervisor->commit_grain(layer1_pool);
 
         // --- BRIDGE OKUMA: veri sahibi havuzun harvest slotundan (4->5) ---
-        const auto* bridge_bank = supervisor.bridge_harvest_acquire(layer1_pool, 0);
+        const auto* bridge_bank = supervisor->bridge_harvest_acquire(layer1_pool, 0);
         OCTU_CHECK(bridge_bank != nullptr, "bridge harvest slotu alınamadı (iter " << iter << ")");
         const auto* layer1_results =
             reinterpret_cast<const float*>(bridge_bank->data + (DIM * sizeof(float)));
@@ -100,8 +101,8 @@ int main() {
                    "köprü veri doğrulaması hatalı (iter " << iter << ")");
 
         // --- RELEASE: petal geri dönüşümü (5->6->[swap/clear]->0) ---
-        supervisor.bridge_harvest_release(layer1_pool, 0,
-                                          supervisor.get_harvest_epoch(layer1_pool));
+        supervisor->bridge_harvest_release(layer1_pool, 0,
+                                           supervisor->get_harvest_epoch(layer1_pool));
     }
 
     const auto t1 = std::chrono::steady_clock::now();

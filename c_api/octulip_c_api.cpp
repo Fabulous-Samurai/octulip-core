@@ -46,6 +46,7 @@ enum class OctulipStatus : uint8_t {
     PumpInitFailed = 3
 };
 
+#if defined(__cpp_lib_expected) && __cpp_lib_expected >= 202202L
 template <typename T, typename... Args>
 [[nodiscard]] std::expected<T*, OctulipStatus> create_object(Args&&... args) noexcept {
     T* ptr = new (std::nothrow) T(std::forward<Args>(args)...);
@@ -54,6 +55,26 @@ template <typename T, typename... Args>
     }
     return ptr;
 }
+#else
+template <typename T>
+struct CreateResult {
+    T ptr{nullptr};
+    OctulipStatus err{OctulipStatus::Ok};
+    [[nodiscard]] explicit operator bool() const noexcept { return err == OctulipStatus::Ok; }
+    [[nodiscard]] bool has_value() const noexcept { return err == OctulipStatus::Ok; }
+    [[nodiscard]] T value() const noexcept { return ptr; }
+    [[nodiscard]] T operator*() const noexcept { return ptr; }
+    [[nodiscard]] OctulipStatus error() const noexcept { return err; }
+};
+template <typename T, typename... Args>
+[[nodiscard]] CreateResult<T*> create_object(Args&&... args) noexcept {
+    T* ptr = new (std::nothrow) T(std::forward<Args>(args)...);
+    if (!ptr) [[unlikely]] {
+        return {nullptr, OctulipStatus::AllocationFailed};
+    }
+    return {ptr, OctulipStatus::Ok};
+}
+#endif
 
 inline void secure_memzero(void* ptr, size_t count) noexcept {
     volatile uint8_t* p = static_cast<volatile uint8_t*>(ptr);
