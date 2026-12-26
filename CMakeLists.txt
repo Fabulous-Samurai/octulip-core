@@ -1,10 +1,10 @@
-cmake_minimum_required(VERSION 3.31...4.5)
+cmake_minimum_required(VERSION 3.28...4.5) # Compatible with Ubuntu 24.04 CMake 3.28; no 3.31-only features used
 
 project(Octulip VERSION 2.3.0 LANGUAGES C CXX)
 
 
 
-# C++26 ve C23 Standardı
+# C++26 and C23 standards
 
 set(CMAKE_CXX_STANDARD 26)
 
@@ -20,7 +20,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 
 
-# clangd / IDE entegrasyonu: derleme komutlari JSON'u (Ninja/Make generator)
+# clangd / IDE integration: compile commands JSON (Ninja/Make generator)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -28,7 +28,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ---------------------------------------------------------------------------
 
-# 1. DERLEYİCİ AYARLARI (Platform Bağımsız)
+# 1. COMPILER FLAGS (Platform-independent)
 
 # ---------------------------------------------------------------------------
 
@@ -108,7 +108,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-# 2. DIŞ BAĞIMLILIKLAR
+# 2. EXTERNAL DEPENDENCIES
 
 # ---------------------------------------------------------------------------
 
@@ -173,7 +173,7 @@ find_path(DUCKDB_INCLUDE_DIR NAMES duckdb.h)
 
 # ---------------------------------------------------------------------------
 
-# SANITIZER DESTEĞİ
+# SANITIZER SUPPORT
 
 # ---------------------------------------------------------------------------
 
@@ -182,7 +182,7 @@ option(OCTULIP_ENABLE_SANITIZERS "Enable Address and Undefined Sanitizers" OFF)
 option(OCTULIP_ENABLE_TSAN "Enable ThreadSanitizer instead of ASan (GNU/Clang only)" OFF)
 
 # ---------------------------------------------------------------------------
-# TRACY PROFILER DESTEĞİ (Varsayılan OFF — Sıfır Runtime / Binary Overhead)
+# TRACY PROFILER SUPPORT (Default OFF — Zero Runtime / Binary Overhead)
 # ---------------------------------------------------------------------------
 option(OCTULIP_ENABLE_TRACY "Enable Tracy Profiler instrumentation (OFF by default)" OFF)
 
@@ -252,7 +252,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-# 3. ANA KÜTÜPHANE (OCTULIP SHARED)
+# 3. CORE LIBRARY (OCTULIP SHARED)
 
 # ---------------------------------------------------------------------------
 
@@ -326,7 +326,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-# 4. KURULUM (INSTALL) VE PAKETLEME
+# 4. INSTALL AND PACKAGING
 
 # ---------------------------------------------------------------------------
 
@@ -524,7 +524,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- Çekirdek bileşen testleri (v1.8-1.9) ---
+  # --- Core component tests (v1.8-1.9) ---
 
   octulip_test(WorkStealing      tests/test_work_stealing.cpp)
 
@@ -550,7 +550,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- ECS ve paralel dağıtım ---
+  # --- ECS and parallel dispatch ---
 
   add_executable(test_ecs_parallel tests/test_ecs_parallel.cpp)
 
@@ -564,7 +564,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- Güvenlik ve kripto ---
+  # --- Security and cryptography ---
 
   octulip_test(SecureCell        tests/test_secure_cell.cpp)
 
@@ -586,7 +586,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- Telemetri ve ECS varyantları ---
+  # --- Telemetry and ECS variants ---
 
   octulip_test(CoreStats         tests/test_core_stats.cpp)
 
@@ -660,11 +660,8 @@ if(BUILD_TESTING AND GTest_FOUND)
   octulip_test(CoverageGaps      tests/test_coverage_gaps.cpp)
 
   # --- CTest Etiketleme (fast / stress / wcet) ---
-  if(TEST PetalSlab)
-    set_tests_properties(PetalSlab PROPERTIES LABELS "fast")
-  endif()
   set_tests_properties(
-      CAPI RtGuard Bandit SIMDMath SecureCell Obfuscation
+      PetalSlab CAPI RtGuard Bandit SIMDMath SecureCell Obfuscation
       Hypercube AtomicSupervisor TrenchWarfare CellularAllocator SentinelTCell
       CoreStats FractalEcs BloomFilter GpuDispatch V140Consolidation
       AdaptiveAllocator TieredMemory HeterogeneousDispatcher
@@ -685,12 +682,6 @@ if(BUILD_TESTING AND GTest_FOUND)
   set_tests_properties(
       WCET
       PROPERTIES LABELS "wcet;stress" RUN_SERIAL TRUE
-  )
-
-  # Legacy contract-mismatch tests (quarantined from default -LE wcet gate)
-  set_tests_properties(
-      sprint2_supervisor_tests Sprint8SecureCell
-      PROPERTIES LABELS "legacy;quarantine" DISABLED TRUE
   )
 
 endif()
@@ -757,7 +748,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-# 7. ÖRNEK PROJELER
+# 7. EXAMPLE PROJECTS
 
 # ---------------------------------------------------------------------------
 
@@ -808,17 +799,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/ws_telemetry_bridge/ws_telemetry_br
   target_include_directories(octulip_ws_bridge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(octulip_ws_bridge PRIVATE octulip_compiler_flags)
   if(WIN32)
-    target_link_libraries(octulip_ws_bridge PRIVATE ws2_32 winmm)
+    target_link_libraries(octulip_ws_bridge PRIVATE ws2_32)
   else()
     target_link_libraries(octulip_ws_bridge PRIVATE pthread)
-  endif()
-endif()
-
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
-  add_executable(octulip_hub main.cpp)
-  target_link_libraries(octulip_hub PRIVATE octulip octulip_compiler_flags)
-  if(WIN32)
-    target_link_libraries(octulip_hub PRIVATE ws2_32 winmm)
   endif()
 endif()
 
@@ -847,7 +830,7 @@ endif()
 
 # 8. BACH NEURO-SYMBOLIC ENGINE & ZIG CLI
 
-#    Vowpal Wabbit, FAISS ve Stockfish kaldırıldı; yerine kendi Maestro
+#    Vowpal Wabbit, FAISS, and Stockfish were removed; replaced by Maestro
 
 #    (Alpha-Beta + Petri Net + LinUCB) ve Harmonics (Mamba+RWKV) motorumuz kondu.
 
