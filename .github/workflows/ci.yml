@@ -187,7 +187,7 @@ jobs:
             BINS+=(-object "$exe")
           done
           if [ ${#BINS[@]} -gt 0 ]; then
-            llvm-cov show "${BINS[@]}" -instr-profile=build-sonar/merged.profdata \
+            llvm-cov show --show-branches=count "${BINS[@]}" -instr-profile=build-sonar/merged.profdata \
               -ignore-filename-regex="(third_party|tests|build-sonar)/" \
               > build-sonar/coverage.txt
           fi

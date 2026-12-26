@@ -2,6 +2,7 @@
 
 #include "task.h"
 #include <atomic>
+#include <bit>
 #include <memory>
 #include <cstdint>
 #include <cstddef>
@@ -43,7 +44,7 @@ public:
           buffer_(std::make_unique<Cell[]>(capacity)),
           top_(0),
           bottom_(0) {
-        if (capacity == 0 || (capacity & (capacity - 1)) != 0) {
+        if (!std::has_single_bit(capacity)) {
             throw std::invalid_argument("Capacity must be a power of 2");
         }
     }

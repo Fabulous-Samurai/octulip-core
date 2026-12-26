@@ -6,6 +6,7 @@
 #include "include/config.hpp" // octulip::core::cpu_relax — TEK TANIM BURADADIR.
 
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <memory>
 #include <thread>
@@ -54,7 +55,7 @@ public:
     explicit BoundedMpmcRing(size_t capacity)
         : mask_(capacity - 1),
           cells_(std::make_unique<Cell[]>(capacity)) {
-        if (capacity == 0 || (capacity & (capacity - 1)) != 0) {
+        if (!std::has_single_bit(capacity)) {
             throw std::invalid_argument("Ring capacity must be a power of 2");
         }
         for (size_t i = 0; i < capacity; ++i) {

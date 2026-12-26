@@ -33,8 +33,14 @@ extern "C" {
  */
 
     typedef struct alignas(64) {
-        float x, y, z, w;
-        float vx, vy, vz, vw;
+        float x;
+        float y;
+        float z;
+        float w;
+        float vx;
+        float vy;
+        float vz;
+        float vw;
         float payload[4];
         uint32_t id;
         uint32_t channel;

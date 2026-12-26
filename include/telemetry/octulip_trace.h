@@ -128,15 +128,15 @@
 
   namespace octulip::trace {
 
-  inline constexpr bool pin_current_thread_to_ecore(unsigned = 12U) noexcept {
+  constexpr bool pin_current_thread_to_ecore(unsigned = 12U) noexcept {
       return false;
   }
 
-  inline constexpr bool pin_current_thread_to_pcore(unsigned = 2U) noexcept {
+  constexpr bool pin_current_thread_to_pcore(unsigned = 2U) noexcept {
       return false;
   }
 
-  inline constexpr bool boost_process_priority_high() noexcept {
+  constexpr bool boost_process_priority_high() noexcept {
       return false;
   }
 
@@ -145,7 +145,7 @@
       constexpr ~ScopedTimerResolution1ms() noexcept = default;
   };
 
-  inline constexpr void set_thread_name(const char*) noexcept {
+  constexpr void set_thread_name(const char*) noexcept {
       // Intentional no-op when TRACY_ENABLE is not defined.
   }
 
