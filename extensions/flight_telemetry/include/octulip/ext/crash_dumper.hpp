@@ -25,7 +25,7 @@
 
 namespace octulip::ext::flight {
 
-inline constexpr uint64_t kFlightDumpMagic = 0x54474C465554434FULL; // "OCTUFLGT"
+inline constexpr uint64_t kFlightDumpMagic = 0x5448474C4654434FULL; // "OCTFLGHT"
 inline constexpr uint32_t kFlightDumpVersion = 1u;
 inline constexpr uint32_t kDefaultTelemetrySampleSize = 64u;
 
