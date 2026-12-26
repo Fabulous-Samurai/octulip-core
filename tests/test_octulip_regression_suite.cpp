@@ -1,5 +1,5 @@
-#include "flight/flight_recorder.hpp"
-#include "flight/telemetry_sample.hpp"
+#include "octulip/ext/flight_recorder.hpp"
+#include "octulip/ext/telemetry_sample.hpp"
 #include "memory/tiered_memory.hpp"
 #include "telemetry/octulip_telemetry_abi.h"
 #include "telemetry/seqlock.hpp"

@@ -6,15 +6,16 @@ using namespace octulip::security;
 TEST(BloomFilterTest, AddAndCheck) {
     AdaptiveBloomFilter filter(0xC0FFEE);
 
-    // 1000 "hile imzası" ekle
-    for (uint64_t i = 1; i <= 1000; ++i) {
+    // 448-bit (64B) Bloom filtresini doygunluğa ulaştırmadan 50 imza ekle
+    // (k=2, m=448, n=50 -> teorik false-positive ~%4)
+    for (uint64_t i = 1; i <= 50; ++i) {
         filter.add(i * 1000);
     }
 
     // Eklenen imzalar muhtemelen var olmalı
     EXPECT_TRUE(filter.maybe_contains(1000));
     EXPECT_TRUE(filter.maybe_contains(50000));
-    EXPECT_TRUE(filter.maybe_contains(1000000));
+    EXPECT_TRUE(filter.maybe_contains(25000));
 
     // Eklenmeyen imzalar için test (False positive ihtimali vardır ama çok düşüktür)
     // 0 imzası hash çakışması nedeniyle true dönebilir, bu yüzden onu testten çıkardık.

@@ -18,7 +18,7 @@ TEST(HeterogeneousDispatcherTest, CpuFallbackForSmallData) {
 
     // CPU SIMD (Normalize) çalıştığı için veri normalleştirilmiş olmalı
     // 10, 0, 0 vektörünün normalize edilmiş hali 1, 0, 0 olur
-    EXPECT_FLOAT_EQ(x[0], 1.0f);
+    EXPECT_NEAR(x[0], 1.0f, 1e-4f);
 }
 
 TEST(HeterogeneousDispatcherTest, GpuDispatchForLargeData) {

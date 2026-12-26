@@ -176,7 +176,7 @@ jobs:
       - name: Run tests & generate LLVM coverage
         env:
           OCTULIP_WCET_SKIP_GATES: "1"
-          LLVM_PROFILE_FILE: "build-sonar/prof/%p.profraw"
+          LLVM_PROFILE_FILE: "${{ github.workspace }}/build-sonar/prof/%p.profraw"
         run: |
           set -euo pipefail
           mkdir -p build-sonar/prof
