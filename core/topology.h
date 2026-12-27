@@ -102,8 +102,7 @@ inline CpuTopology detect_cpu_topology() {
     }
 
 #elif defined(__linux__)
-    cpu_set_t set;
-    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+    if (cpu_set_t set; sched_getaffinity(0, sizeof(set), &set) == 0) {
         for (uint32_t i = 0; i < CPU_SETSIZE; ++i)
             if (CPU_ISSET(static_cast<int>(i), &set))
                 t.worker_order.push_back(i);

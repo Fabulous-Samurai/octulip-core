@@ -292,7 +292,7 @@ private:
 #endif
     }
 
-    void boost_this_worker() noexcept {
+    void boost_this_worker() const noexcept {
 #if defined(_WIN32)
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 #elif defined(__linux__)
@@ -411,7 +411,7 @@ private:
         }
     }
 
-    void execute_task(const OctulipTask& task, uint32_t worker_id) {
+    void execute_task(const OctulipTask& task, uint32_t worker_id) const {
         OCTULIP_PROFILE_SCOPE("ExecuteTask");
         if (task.fn) {
             task.fn(task.arg, worker_id);

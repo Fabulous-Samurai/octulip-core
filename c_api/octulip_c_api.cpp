@@ -244,8 +244,8 @@ OCTULIP_API OctulipRuntimeHandle octulip_runtime_create_ex(const OctulipRuntimeC
             // FIX: yalnizca istenen worker sayisi kadar giris set edilir
             // (eski kod tum topolojiyi veriyordu; get_core_map "12 worker"
             // diye yanlis raporlardi).
-            const auto topo = octulip::core::detect_cpu_topology();
-            if (topo.worker_order.size() >= cfg->num_workers) {
+            if (const auto topo = octulip::core::detect_cpu_topology();
+                topo.worker_order.size() >= cfg->num_workers) {
                 rt->set_core_map(topo.worker_order.data(), cfg->num_workers);
             }
             // Yetersizse: sessizce sequential fallback (map bos -> worker k -> core k)

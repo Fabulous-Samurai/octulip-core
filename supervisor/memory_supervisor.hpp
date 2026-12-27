@@ -186,7 +186,7 @@ void commit_grain(uint8_t pool_id) noexcept {
 
 bool try_swap_with_neighbor(uint8_t pool_id, Tulip& tulip, int petal_idx) noexcept {
     for (int edge = 0; edge < 3; ++edge) {
-        uint8_t neighbor_pool = get_neighbor_pool(pool_id, edge);
+        uint8_t neighbor_pool = get_neighbor_pool(pool_id, static_cast<uint8_t>(edge));
         Tulip& neighbor_tulip = tulips_[neighbor_pool];
         for (int j = 0; j < 3; ++j) {
             uint32_t neighbor_expected = 0;

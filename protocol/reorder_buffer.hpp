@@ -49,7 +49,7 @@ public:
         Slot& target_slot = buffer_[slot_idx];
 
         // Slot yalnizca Empty durumundaysa tek bir atomik CAS ile sahiplen
-        if (uint8_t expected_state = static_cast<uint8_t>(SlotState::Empty); !target_slot.state.compare_exchange_strong(
+        if (auto expected_state = static_cast<uint8_t>(SlotState::Empty); !target_slot.state.compare_exchange_strong(
                 expected_state,
                 static_cast<uint8_t>(SlotState::Writing),
                 std::memory_order_acquire,
@@ -72,7 +72,7 @@ public:
         const size_t slot_idx = expected & MASK;
         Slot& target_slot = buffer_[slot_idx];
 
-        if (uint8_t expected_state = static_cast<uint8_t>(SlotState::Ready); !target_slot.state.compare_exchange_strong(
+        if (auto expected_state = static_cast<uint8_t>(SlotState::Ready); !target_slot.state.compare_exchange_strong(
                 expected_state,
                 static_cast<uint8_t>(SlotState::Reading),
                 std::memory_order_acquire,

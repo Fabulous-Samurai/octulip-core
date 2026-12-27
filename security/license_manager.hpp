@@ -177,44 +177,48 @@ public:
     // verify_full — sabit zamanlı, katman-farkında
     // ---------------------------------------------------------------
     static LicenseInfo verify_full(std::string_view key) noexcept {
-        LicenseInfo info{false, Tier::None, "invalid"};
+        using enum Tier;
+        LicenseInfo info{false, None, "invalid"};
 
         if (key.length() < 16) return info;
 
         // Master test key (geliştirme — değişmez)
         if (key == "OCTU-LIP-TEST-0001-0002-0003-0004") {
-            return {true, Tier::Team, "team-test"};
+            return {true, Team, "team-test"};
         }
 
         // Format: OCTU-<TIER>-<S12><CHECK4>
         if (key.rfind("OCTU-", 0) != 0) return info;
 
-        Tier tier = Tier::None;
+        Tier tier = None;
         size_t body_start = 0;
 
-        if (key.substr(5, 4) == "IND-")  { tier = Tier::Indie; body_start = 9;  }
-        else if (key.substr(5, 4) == "JAM-")  { tier = Tier::Jam;   body_start = 9;  }
-        else if (key.substr(5, 5) == "TEAM-") { tier = Tier::Team;  body_start = 10; }
+        if (key.substr(5, 4) == "IND-")  { tier = Indie; body_start = 9;  }
+        else if (key.substr(5, 4) == "JAM-")  { tier = Jam;   body_start = 9;  }
+        else if (key.substr(5, 5) == "TEAM-") { tier = Team;  body_start = 10; }
         else return info;
 
         // Toplam: body_start + 12(random) + 4(check)
-        const size_t expected_len = body_start + 16;
-        if (key.length() != expected_len) return info;
+        if (const size_t expected_len = body_start + 16; key.length() != expected_len) return info;
 
         const std::string_view check4 = key.substr(body_start + 12, 4);
 
         // checksum'ı CHECK4'süz kısımdan hesapla (keygen ile birebir aynı girdi)
         const std::string key_base(key.substr(0, body_start + 12));
         const uint32_t expected = compute_checksum(key_base);
-        const uint32_t provided = chars_to_checksum(check4);
-
-        if (expected != provided) return info; // checksum uyuşmaz — sahte key
+        if (const uint32_t provided = chars_to_checksum(check4); expected != provided) {
+            return info; // checksum uyuşmaz — sahte key
+        }
 
         info.valid     = true;
         info.tier      = tier;
-        info.tier_name = (tier == Tier::Indie) ? "indie"
-                       : (tier == Tier::Jam)   ? "jam"
-                                               : "team";
+        if (tier == Indie) {
+            info.tier_name = "indie";
+        } else if (tier == Jam) {
+            info.tier_name = "jam";
+        } else {
+            info.tier_name = "team";
+        }
         return info;
     }
 
