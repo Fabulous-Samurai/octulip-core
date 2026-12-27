@@ -30,6 +30,7 @@
 
 #include "config.hpp"        // octulip::core::cpu_relax (canonical pause)
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -83,7 +84,7 @@ struct Environment {
     bool     high_priority_class = false;
     bool     mmcss_active        = false;
 
-    char cpu_name[64] = {};            // registry'den, boş kalabilir
+    std::array<char, 64> cpu_name = {};            // registry'den, boş kalabilir
 };
 
 // ===========================================================================
@@ -100,7 +101,7 @@ struct ClockSession {
     bool     nominal         = false; // başlangıç zaten düşük
 
     // Teşhis metni (fingerprint'e girer)
-    char diagnosis[128] = {};
+    std::array<char, 128> diagnosis = {};
 };
 
 // ===========================================================================

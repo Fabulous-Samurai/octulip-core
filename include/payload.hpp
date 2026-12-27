@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.hpp" // Sabitler buradan geliyor!
+#include <array>
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
@@ -23,7 +24,7 @@ struct alignas(CACHE_LINE_SIZE) HaloHeader {
     BankState status{BankState::Uninitialized};
     uint64_t  sequence_id{0};      // Deterministik sıra numarası
     uint64_t  tag{0};              // Yönlendirme / CRC doğrulama etiketi
-    uint8_t   reserved[24]{0};     // 64 bayta tamamlayan dolgu
+    std::array<uint8_t, 24> reserved{};     // 64 bayta tamamlayan dolgu
 };
 
 static_assert(sizeof(HaloHeader) == CACHE_LINE_SIZE, "HaloHeader 64 bayt olmalidir!");
@@ -42,7 +43,7 @@ struct alignas(CACHE_LINE_SIZE) BankPayload {
         header.status = BankState::Uninitialized;
         header.sequence_id = 0;
         header.tag = 0;
-        std::memset(header.reserved, 0, sizeof(header.reserved));
+        header.reserved.fill(0);
     }
 };
 

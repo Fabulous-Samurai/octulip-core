@@ -4,6 +4,7 @@
 #include <string_view>
 #include <cstdint>
 #include <chrono>
+#include <format>
 
 namespace octulip::security {
 
@@ -157,8 +158,8 @@ public:
     // DLL'e derlenir ama C-API'de export EDİLMEZ.
     // ---------------------------------------------------------------
     static std::string generate_key(const char* tier) noexcept {
-        std::string base = std::string("OCTU-") + tier + "-";
-        uint64_t rng_state = bi209_harmonic_mix(base + std::to_string(
+        std::string base = std::format("OCTU-{}-", tier);
+        uint64_t rng_state = bi209_harmonic_mix(std::format("{}{}", base,
             std::chrono::steady_clock::now().time_since_epoch().count()));
         auto next = [&]() noexcept {
             rng_state ^= rng_state >> 12;

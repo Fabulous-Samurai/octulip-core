@@ -13,9 +13,11 @@
 
 #include "include/config.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -126,9 +128,9 @@ class DuckDBTelemetryBridge {
             return false;
         }
 
-        const std::string stmts[] = {
-            "SET threads TO " + std::to_string(cfg_.duckdb_threads) + ";",
-            "SET memory_limit = '" + cfg_.memory_limit + "';",
+        const std::array<std::string, 3> stmts = {
+            std::format("SET threads TO {};", cfg_.duckdb_threads),
+            std::format("SET memory_limit = '{}';", cfg_.memory_limit),
             "CREATE TABLE IF NOT EXISTS ram_perf_telemetry ("
             "  ts_ns UBIGINT, tasks_executed UBIGINT, tasks_stolen UBIGINT, failed_steals UBIGINT,"
             "  ram_active_bytes UBIGINT, ram_capacity_bytes UBIGINT,"
@@ -206,14 +208,14 @@ class DuckDBTelemetryBridge {
         duckdb_connection qcon = nullptr;
         if (duckdb_connect(db_, &qcon) == DuckDBError) return out;
 
-        std::string sql =
+        std::string sql = std::format(
         "SELECT COALESCE(AVG(p99_latency_us), 0.0), "
         "       COALESCE(AVG(CAST(ram_active_bytes AS DOUBLE) / NULLIF(ram_capacity_bytes, 0)), 0.0), "
         "       COALESCE(MAX(sentinel_isolations), 0), "
         "       COUNT(*) "
         "FROM (SELECT p99_latency_us, ram_active_bytes, ram_capacity_bytes, sentinel_isolations "
-        "      FROM ram_perf_telemetry ORDER BY ts_ns DESC LIMIT " +
-        std::to_string(last_n) + ");";
+        "      FROM ram_perf_telemetry ORDER BY ts_ns DESC LIMIT {});",
+        last_n);
 
         duckdb_result res{};
         if (duckdb_query(qcon, sql.c_str(), &res) == DuckDBSuccess && duckdb_row_count(&res) > 0) {
