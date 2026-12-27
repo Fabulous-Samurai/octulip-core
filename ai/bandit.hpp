@@ -65,7 +65,7 @@ public:
     // Kol seçimi — hot path. Sıfır heap alloc, O(k*d).
     // context: d adet float (zaten normalize edilmiş varsayılır).
     [[nodiscard]] uint32_t choose(const float* context) noexcept {
-        // Her kol için: theta·x + alpha*sqrt(x·A⁻¹·x) (diagonal: sum(x_i²/A_ii))
+        // Her kol için: theta·x + alpha*sqrt(x·A⁻¹·x) (diagonal: theta = A⁻¹·b)
         int32_t best = 0;
         double best_score = -1e300;
         for (uint32_t a = 0; a < k_; ++a) {
@@ -75,8 +75,8 @@ public:
             double mean = 0.0, variance = 0.0;
             for (uint32_t i = 0; i < d_; ++i) {
                 const float xi = context[i];
-                mean     += b[i] * xi;              // b·x (A⁻¹b ≈ b/A diag)
-                variance += xi * xi * Ainv[i];      // x²·A⁻¹_ii
+                mean     += static_cast<double>(Ainv[i] * b[i]) * xi; // θ·x = (A⁻¹b)·x
+                variance += static_cast<double>(xi * xi * Ainv[i]);   // x²·A⁻¹_ii
             }
             const double ucb = mean + alpha_ * std::sqrt(variance + 1e-9);
             if (ucb > best_score) {
@@ -92,16 +92,14 @@ public:
     // reward ∈ [0, 1] (0=başarısız, 1=başarılı; ara değerler desteklenir).
     void update(uint32_t arm, const float* context, double reward) noexcept {
         assert(arm < k_);
+        float* A    = &A_[arm * d_];
         float* Ainv = &Ainv_[arm * d_];
         float* b    = &b_[arm * d_];
         for (uint32_t i = 0; i < d_; ++i) {
             const float xi = context[i];
-            Ainv[i] += xi * xi;                 // A += x·xᵀ (diag)
+            A[i]    += xi * xi;                         // A += x·xᵀ (diag, ridge=1.0)
+            if (A[i] > 0.0f) Ainv[i] = 1.0f / A[i];     // A⁻¹ = 1/A
             b[i]    += static_cast<float>(reward * xi); // b += r·x
-        }
-        // A⁻¹'yi güncelle (diag: 1/A — sifirdan bölme hatasını önle)
-        for (uint32_t i = 0; i < d_; ++i) {
-            if (Ainv[i] > 0.0f) Ainv_[arm * d_ + i] = 1.0f / Ainv[i];
         }
     }
 
@@ -113,9 +111,11 @@ public:
     void reset() noexcept {
         // A başlangıcı: I (kimlik) → A⁻¹ = I; b = 0
         for (uint32_t a = 0; a < k_; ++a) {
+            float* A    = &A_[a * d_];
             float* Ainv = &Ainv_[a * d_];
             float* b    = &b_[a * d_];
             for (uint32_t i = 0; i < d_; ++i) {
+                A[i]    = 1.0f;
                 Ainv[i] = 1.0f;
                 b[i]    = 0.0f;
             }
@@ -131,7 +131,8 @@ private:
     XorShift64 rng_;
     int32_t last_arm_ = -1;
 
-    // Sabit bellek: k_ * d_ * 2 * 4 byte (k=64, d=32 için 16KB — L1 sığar)
+    // Sabit bellek: k_ * d_ * 3 * 4 byte (k=64, d=32 için 24KB — L1 sığar)
+    float A_[kMaxArms * kMaxDim] = {};
     float Ainv_[kMaxArms * kMaxDim] = {};
     float b_[kMaxArms * kMaxDim] = {};
 };
