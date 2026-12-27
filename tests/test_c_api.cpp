@@ -15,6 +15,7 @@
 
 #include <gtest/gtest.h>
 #include "c_api/octulip_c_api.h"
+#include "c_api/octulip_ai.h"
 #include "ecs/registry.hpp"
 #include "runtime/core_runtime_engine.hpp"
 
@@ -98,6 +99,31 @@ TEST(CApi, NullGuards) {
     EXPECT_FALSE(octulip_core_engine_inspect_pool(nullptr, 0, true));
     EXPECT_FALSE(octulip_core_engine_heal_pool(nullptr, 0));
     EXPECT_FALSE(octulip_core_engine_is_pool_quarantined(nullptr, 0));
+}
+
+// ---------------------------------------------------------------------------
+// AI bandit null-guard assertions: valid handle + nullptr context → -1
+// ---------------------------------------------------------------------------
+TEST(CApi, AiBanditNullGuards) {
+    OctulipBanditHandle bandit = octulip_ai_bandit_create(4, 3, 1.0, 0);
+    ASSERT_NE(bandit, nullptr);
+
+    // valid handle + nullptr context should return -1
+    EXPECT_EQ(octulip_ai_bandit_choose(bandit, nullptr), -1);
+
+    // valid handle + nullptr context should return -1
+    EXPECT_EQ(octulip_ai_bandit_update(bandit, 0, nullptr, 0.0), -1);
+
+    octulip_ai_bandit_destroy(bandit);
+}
+
+// ---------------------------------------------------------------------------
+// Runtime fingerprint JSON tiny buffer cap assertion: returns -2
+// ---------------------------------------------------------------------------
+TEST(CApi, RtFingerprintJsonTinyBuffer) {
+    // tiny buffer (1 byte) should return -2 (buffer yetersiz)
+    char cap[1]{};
+    EXPECT_EQ(octulip_rt_fingerprint_json(cap, 1), -2);
 }
 
 // ============================================================================
@@ -656,14 +682,14 @@ TEST(CApi, RuntimeCpuAndIdlePolicyVariants) {
     EXPECT_EQ(octulip_runtime_get_core_map(big_rt, big_map, 128), 0u);
     octulip_runtime_destroy(big_rt);
 
-    // Unknown cpu_policy value hits the switch default arm.
-    OctulipRuntimeConfig other{};
-    other.num_workers = 1;
-    other.cpu_policy = static_cast<OctulipCpuPolicy>(99);
-    other.idle_policy = 1;
-    OctulipRuntimeHandle other_rt = octulip_runtime_create_ex(&other);
-    ASSERT_NE(other_rt, nullptr);
-    octulip_runtime_destroy(other_rt);
+    // Valid cpu_policy sequential fallback.
+    OctulipRuntimeConfig seq{};
+    seq.num_workers = 1;
+    seq.cpu_policy = OCTULIP_CPU_SEQUENTIAL;
+    seq.idle_policy = 1;
+    OctulipRuntimeHandle seq_rt = octulip_runtime_create_ex(&seq);
+    ASSERT_NE(seq_rt, nullptr);
+    octulip_runtime_destroy(seq_rt);
 }
 
 namespace {

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -17,6 +18,9 @@
 #include "core/profiler.hpp"
 #include "core/work_stealing_runtime.h"
 #include "ecs/registry.hpp"
+#include "ecs/system_dispatcher.hpp"
+#include "include/octulip.hpp"
+#include "include/petal_slab_view.hpp"
 #include "include/telemetry/octulip_trace.h"
 #include "protocol/reorder_buffer.hpp"
 #include "runtime/core_runtime_engine.hpp"
@@ -988,4 +992,106 @@ TEST(CoverageGapsTest, ReorderBufferWindowBoundsAndSlotStates) {
         EXPECT_EQ(out->header.sequence_id, seq);
     }
     EXPECT_EQ(rb->get_expected_seq(), 17u);
+}
+
+TEST(CoverageGapsTest, HybridEngineIngestWindowAndReadRatioBranches) {
+    octulip::storage::HybridDatabaseEngine db;
+
+    // Stale packet (seq 0 < expected 1) rejected at the reorder gate; no write counted.
+    octulip::security::SecureCacheCell stale{};
+    stale.header.sequence_id = 0;
+    EXPECT_FALSE(db.ingest_record(stale));
+    EXPECT_EQ(db.get_writes(), 0u);
+    EXPECT_EQ(db.get_reads(), 0u);
+
+    // First ingest: total_reads_ == 0 -> wr_ratio = 10.0f branch. Neutral bandit
+    // weights tie across actions -> predict picks L1_RING (SQLITE_WAL/L1 route).
+    octulip::security::SecureCacheCell first{};
+    first.header.sequence_id = 1;
+    EXPECT_TRUE(db.ingest_record(first));
+    EXPECT_EQ(db.get_writes(), 1u);
+
+    // Point query keeps the engine on the SQLite path and bumps total_reads_.
+    EXPECT_FALSE(db.execute_query("SELECT a FROM t").routed_to_duckdb);
+    EXPECT_EQ(db.get_reads(), 1u);
+
+    // Second ingest: total_reads_ > 0 -> wr_ratio = writes/reads branch.
+    octulip::security::SecureCacheCell second{};
+    second.header.sequence_id = 2;
+    EXPECT_TRUE(db.ingest_record(second));
+    EXPECT_EQ(db.get_writes(), 2u);
+    EXPECT_EQ(db.get_reads(), 1u);
+}
+
+TEST(CoverageGapsTest, PetalSlabViewBulkPushBoundaries) {
+    octulip::core::BankPayload bank;
+    bank.clear();
+    octulip::core::PetalSlabView<float> slab(bank);
+
+    // Empty bulk on an empty slab: items.size() < avail -> n == 0, copy skipped.
+    const std::span<const float> empty{};
+    EXPECT_EQ(slab.push_bulk(empty), 0u);
+    EXPECT_TRUE(slab.empty());
+
+    // Partial fill below capacity.
+    const std::array<float, 3> partial{1.0f, 2.0f, 3.0f};
+    EXPECT_EQ(slab.push_bulk(partial), partial.size());
+    EXPECT_EQ(slab.size(), 3u);
+
+    // Fill exactly to capacity.
+    const std::vector<float> rest(slab.capacity() - 3u, 7.0f);
+    EXPECT_EQ(slab.push_bulk(rest), rest.size());
+    EXPECT_TRUE(slab.full());
+    EXPECT_DOUBLE_EQ(slab.utilization(), 1.0);
+
+    // Full slab: cur >= MAX_CAPACITY -> avail = 0 -> n == 0 even with items waiting.
+    const std::array<float, 2> overflow{9.0f, 9.0f};
+    EXPECT_EQ(slab.push_bulk(overflow), 0u);
+    EXPECT_EQ(slab.size(), slab.capacity());
+    EXPECT_FALSE(slab.try_push(5.0f));
+
+    slab.reset();
+    EXPECT_TRUE(slab.empty());
+}
+
+TEST(CoverageGapsTest, EngineInitWithoutCrashProtectionAndNullNeighborBridge) {
+    octulip::Engine engine;
+    octulip::EngineConfig cfg{};
+    cfg.enable_crash_protection = false; // skips install_crash_protection
+    EXPECT_TRUE(engine.init(cfg));
+
+    // No petal in Harvested state yet -> bridge_harvest_acquire returns nullptr
+    // -> acquire_neighbor_view returns an empty span.
+    const auto view = engine.acquire_neighbor_view(0, 0);
+    EXPECT_TRUE(view.empty());
+
+    // Releasing a non-harvested slot is a safe no-op.
+    engine.release_neighbor_view(0, 0, 0);
+}
+
+TEST(CoverageGapsTest, SystemDispatcherEmptyElementEarlyReturns) {
+    using octulip::core::IdlePolicy;
+    using octulip::core::WorkStealingRuntime;
+    using octulip::ecs::BankComponentStorage;
+    using octulip::ecs::FractalPool;
+    using octulip::ecs::SystemDispatcher;
+
+    WorkStealingRuntime rt(1, false, 64, IdlePolicy::Hot, false);
+
+    // Both storages empty -> total_elements == 0 -> early return, kernel never runs.
+    BankComponentStorage<float> storage_a{};
+    BankComponentStorage<float> storage_b{};
+    bool soa_kernel_ran = false;
+    SystemDispatcher::execute_soa_system_parallel(
+        rt, storage_a, storage_b,
+        [&](std::span<float>, std::span<float>) { soa_kernel_ran = true; });
+    EXPECT_FALSE(soa_kernel_ran);
+
+    // element_count == 0 -> early return before touching either sphere.
+    FractalPool<float> pool(1);
+    bool fractal_kernel_ran = false;
+    SystemDispatcher::execute_fractal_system_parallel(
+        rt, pool, 0u,
+        [&](std::span<const float>, std::span<float>) { fractal_kernel_ran = true; });
+    EXPECT_FALSE(fractal_kernel_ran);
 }

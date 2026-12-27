@@ -90,7 +90,6 @@ TEST(CellularAllocatorTest, AllocateOverflowSecondBank) {
     ASSERT_NE(allocator.allocate(128), nullptr);
     EXPECT_EQ(allocator.allocate(1), nullptr);  // A bankası taşma sınırı
 }
-
 TEST(CellularAllocatorTest, SwapClearFlagsBothBanks) {
     CellularAllocator<64> allocator;
 
@@ -103,8 +102,75 @@ TEST(CellularAllocatorTest, SwapClearFlagsBothBanks) {
 
     auto* q = static_cast<uint8_t*>(allocator.allocate(16));
     ASSERT_NE(q, nullptr);
+
     *q = 99;
 
     allocator.swap_banks(false); // aktif B: clear=false
     EXPECT_EQ(static_cast<const uint8_t*>(allocator.get_active_data())[0], 99);
+}
+
+// ---------------------------------------------------------------------------
+// 6. Bank overflow branches (L106, L112)
+// ---------------------------------------------------------------------------
+TEST(CellularAllocatorTest, OverflowBankB_L106) {
+    CellularAllocator<128> allocator;
+    // is_bank_a_active_ = true → allocate from bank B
+    allocator.allocate(1);  // offset_b_ = 1 → align 64
+    allocator.allocate(1);  // offset_b_ = 64 → align 128
+    // Third allocation: offset_b_ + size (128 + 1) > size_b_ (128) → nullptr
+    EXPECT_EQ(allocator.allocate(1), nullptr);
+}
+
+TEST(CellularAllocatorTest, OverflowBankA_L112) {
+    CellularAllocator<128> allocator;
+    // swap_banks() → is_bank_a_active_ = false → allocate from bank A
+    allocator.swap_banks();
+    allocator.allocate(1);  // offset_a_ = 1 → align 64
+    allocator.allocate(1);  // offset_a_ = 64 → align 128
+    // Third allocation: offset_a_ + size (128 + 1) > size_a_ (128) → nullptr
+    EXPECT_EQ(allocator.allocate(1), nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// 7. Clear flag branches (L132, L136)
+// ---------------------------------------------------------------------------
+// L132: clear=true on bank A, L136: clear=true on bank B (default).
+// Both bank_a_ and bank_b_ are zero-initialized in the constructor, so we
+// verify the code paths are visited by calling swap_banks(true/false) and
+// checking the allocator remains functional throughout.
+TEST(CellularAllocatorTest, ClearBankATrue_L132) {
+    CellularAllocator<64> allocator;
+    // Initially is_bank_a_active_ = true
+    void* p1 = allocator.allocate(16);
+    ASSERT_NE(p1, nullptr);
+    (void)p1;
+    // swap_banks(true) → takes the if (clear) branch, memsets bank_a_ to 0
+    allocator.swap_banks(true);
+    // Allocator should still be functional after swap with clear=true
+    void* p2 = allocator.allocate(16);
+    ASSERT_NE(p2, nullptr);
+    (void)p2;
+    // swap back with clear=false → no memset, data persistence path
+    allocator.swap_banks(false);
+    // Allocator should still be functional
+    void* p3 = allocator.allocate(16);
+    ASSERT_NE(p3, nullptr);
+    (void)p3;
+}
+
+TEST(CellularAllocatorTest, ClearBankBTrue_L136) {
+    CellularAllocator<64> allocator;
+    // Initially is_bank_a_active_ = true
+    // First swap makes bank A active (cleared) and bank B active
+    allocator.swap_banks();  // clear=true default → takes if (clear) branch, memsets bank_b_
+    // Allocator should still be functional
+    void* p1 = allocator.allocate(16);
+    ASSERT_NE(p1, nullptr);
+    (void)p1;
+    // swap back with clear=false → no memset, data persistence path
+    allocator.swap_banks(false);
+    // Allocator should still be functional
+    void* p2 = allocator.allocate(16);
+    ASSERT_NE(p2, nullptr);
+    (void)p2;
 }
