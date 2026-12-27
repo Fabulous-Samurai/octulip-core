@@ -75,7 +75,7 @@ public:
         const __m128i rkey = _mm_set_epi64x(round_key_high, round_key_low);
 
         const auto* in_vec = reinterpret_cast<const __m128i*>(src_48b);
-        auto* out_vec = reinterpret_cast<__m128i*>(dst_cell.payload.raw);
+        auto* out_vec = reinterpret_cast<__m128i*>(dst_cell.payload.raw.data());
 
         // AES-NI tek-round keystream (maskeleme; bkz. denetim notu)
         __m128i counter = _mm_set_epi32(0, 0, 0, static_cast<int>(sequence_id));
@@ -91,7 +91,7 @@ public:
 
         // 8-Bayt Doğrulama Etiketi (Auth Tag)
         __m128i tag_vec = _mm_aesenc_si128(out_vec[2], rkey);
-        _mm_storel_epi64(reinterpret_cast<__m128i*>(dst_cell.header.auth_tag), tag_vec);
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(dst_cell.header.auth_tag.data()), tag_vec);
 
 #elif defined(OCTULIP_ARCH_ARM) && defined(__ARM_FEATURE_AES)
         const uint8x16_t rkey = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(round_key_low), vcreate_u64(round_key_high)));
@@ -101,7 +101,7 @@ public:
         keystream = veorq_u8(keystream, vreinterpretq_u8_u32(vdupq_n_u32(dynamic_salt)));
 
         const uint8_t* in_ptr = src_48b;
-        uint8_t* out_ptr = dst_cell.payload.raw;
+        uint8_t* out_ptr = dst_cell.payload.raw.data();
 
         uint8x16_t last_blk;
 
@@ -113,14 +113,14 @@ public:
         }
 
         uint8x16_t tag_vec = vaeseq_u8(last_blk, rkey);
-        vst1_u8(dst_cell.header.auth_tag, vget_low_u8(tag_vec));
+        vst1_u8(dst_cell.header.auth_tag.data(), vget_low_u8(tag_vec));
 #else
         // Fallback: Standart branchless bitwise dönüşüm
 
         for (size_t i = 0; i < 48; ++i) {
             dst_cell.payload.raw[i] = src_48b[i] ^ static_cast<uint8_t>(dynamic_salt >> (i % 4 * 8));
         }
-        std::memset(dst_cell.header.auth_tag, 0xAA, 8);
+        std::memset(dst_cell.header.auth_tag.data(), 0xAA, 8);
 #endif
     }
 
@@ -135,7 +135,7 @@ public:
 
 #if defined(OCTULIP_ARCH_X86)
         const __m128i rkey = _mm_set_epi64x(round_key_high, round_key_low);
-        const auto* in_vec = reinterpret_cast<const __m128i*>(src_cell.payload.raw);
+        const auto* in_vec = reinterpret_cast<const __m128i*>(src_cell.payload.raw.data());
 
         // 1. Tag Doğrulaması (Sabit Zamanlı)
         __m128i expected_tag = _mm_aesenc_si128(in_vec[2], rkey);
@@ -163,7 +163,7 @@ public:
         return true;
 #elif defined(OCTULIP_ARCH_ARM) && defined(__ARM_FEATURE_AES)
         const uint8x16_t rkey = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(round_key_low), vcreate_u64(round_key_high)));
-        const auto* in_ptr = src_cell.payload.raw;
+        const auto* in_ptr = src_cell.payload.raw.data();
 
         uint8x16_t last_blk = vld1q_u8(in_ptr + 32);
         uint8x16_t expected_tag = vaeseq_u8(last_blk, rkey);

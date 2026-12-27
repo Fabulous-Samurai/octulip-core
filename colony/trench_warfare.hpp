@@ -70,7 +70,7 @@ public:
     // Veriyi şifreleyip diğer siperin tamponuna bas
     void transfer(security::SecureCacheCell& cell, CovalentBond<64>& target_ring) noexcept {
         security::HardenedCodec::encode_cell(
-            cell.payload.raw, cell, key_low_, key_high_,
+            cell.payload.raw.data(), cell, key_low_, key_high_,
             cell.header.sequence_id, cell.header.pool_meta
         );
         target_ring.push(cell);
@@ -81,7 +81,7 @@ public:
         if (!source_ring.pop(cell)) {
             return false;
         }
-        return security::HardenedCodec::decode_cell(cell, cell.payload.raw, key_low_, key_high_);
+        return security::HardenedCodec::decode_cell(cell, cell.payload.raw.data(), key_low_, key_high_);
     }
 };
 

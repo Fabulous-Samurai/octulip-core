@@ -368,7 +368,7 @@ OCTULIP_API bool octulip_encrypt_packet(OctulipPacket* packet, uint64_t key_low,
     auto* cell = reinterpret_cast<octulip::security::SecureCacheCell*>(packet);
 
     alignas(64) uint8_t src_buf[48];
-    std::memcpy(src_buf, cell->payload.raw, 48);
+    std::memcpy(src_buf, cell->payload.raw.data(), 48);
 
     octulip::security::HardenedCodec::encode_cell(
         src_buf, *cell, key_low, key_high, cell->header.sequence_id, cell->header.pool_meta
@@ -387,7 +387,7 @@ OCTULIP_API bool octulip_decrypt_packet(OctulipPacket* packet, uint64_t key_low,
     if (bool valid = octulip::security::HardenedCodec::decode_cell(
         *cell, dst_buf, key_low, key_high
     ); valid) [[likely]] {
-        std::memcpy(cell->payload.raw, dst_buf, 48);
+        std::memcpy(cell->payload.raw.data(), dst_buf, 48);
         secure_memzero(dst_buf, sizeof(dst_buf));
         return true;
     }

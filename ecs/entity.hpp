@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <compare>
 
 namespace octulip::ecs {
@@ -18,7 +19,7 @@ struct alignas(8) Entity {
 
     constexpr Entity(uint32_t index, uint8_t pool_id, uint32_t generation) noexcept
         : id((static_cast<uint64_t>(generation) << GEN_SHIFT) |
-             ((pool_id & POOL_MASK) << POOL_SHIFT) |
+             (std::to_integer<uint64_t>(static_cast<std::byte>(pool_id) & std::byte{0x07}) << POOL_SHIFT) |
              (static_cast<uint64_t>(index) & INDEX_MASK)) {}
 
     [[nodiscard]] constexpr uint32_t index() const noexcept {

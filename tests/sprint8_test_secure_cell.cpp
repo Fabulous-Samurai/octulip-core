@@ -41,7 +41,7 @@ int main() {
     HardenedCodec::encode_cell(original_payload, cell, key_low, key_high, 1001, (3 << 12) | 1);
 
     // Doğrulama: Şifrelenmiş veri orijinalinden farklı olmalı
-    assert(std::memcmp(original_payload, cell.payload.raw, 48) != 0);
+    assert(std::memcmp(original_payload, cell.payload.raw.data(), 48) != 0);
 
     // Başarılı çözümleme testi
     [[maybe_unused]] bool success = HardenedCodec::decode_cell(cell, decoded_payload, key_low, key_high);
