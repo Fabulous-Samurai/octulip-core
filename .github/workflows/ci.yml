@@ -168,6 +168,7 @@ jobs:
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping -O1" \
             -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fprofile-instr-generate" \
             -DBUILD_TESTING=ON
 
       - name: Build

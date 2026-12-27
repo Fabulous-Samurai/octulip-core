@@ -68,6 +68,26 @@ int main() {
         std::cout << " -> GEMV Projeksiyon Kernel Doğrulaması: [BAŞARILI]\n";
     }
 
+    // 2b. Tail (kuyruk) boyutları ve bias=nullptr dal doğrulaması
+    {
+        constexpr size_t TAIL_DIM = 19;
+        constexpr size_t TAIL_M = 5;
+        std::vector<float> t_in(TAIL_DIM, 2.0f);
+        std::vector<float> t_w(TAIL_DIM, 1.0f);
+        std::vector<float> t_out(TAIL_DIM, 0.0f);
+        octulip::simd::apply_rmsnorm(t_out.data(), t_in.data(), t_w.data(), TAIL_DIM);
+        OCTU_CHECK(std::fabs(t_out[TAIL_DIM - 1] - 1.0f) < 1e-3f, "RMSNorm tail hatası!");
+
+        std::vector<float> t_mat(TAIL_M * TAIL_DIM, 0.5f);
+        std::vector<float> t_gout(TAIL_M, 0.0f);
+        octulip::simd::apply_gemv_f32(t_gout.data(), t_mat.data(), t_in.data(), nullptr, TAIL_M, TAIL_DIM);
+        OCTU_CHECK(std::fabs(t_gout[0] - 19.0f) < 1e-3f, "GEMV tail (no bias) hatası!");
+
+        std::vector<float> t_bias(TAIL_M, 1.5f);
+        octulip::simd::apply_gemv_f32(t_gout.data(), t_mat.data(), t_in.data(), t_bias.data(), TAIL_M, TAIL_DIM);
+        OCTU_CHECK(std::fabs(t_gout[0] - 20.5f) < 1e-3f, "GEMV tail (with bias) hatası!");
+    }
+
     // 3. Uçtan Uca Boru Hattı (Zero-Copy Pipelined Latency Benchmark)
     constexpr size_t ITERATIONS = 50'000;
     std::cout << " -> 2-Katmanlı Çıkarım Benchmark'ı (" << ITERATIONS << " Token İterasyonu)...\n";

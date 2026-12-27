@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -290,4 +291,51 @@ TEST(CoverageGapsTest, RegistryDenseAndReset) {
     EXPECT_EQ(reg->active_count(0), 1u);
     reg->reset_pool(0);
     EXPECT_FALSE(reg->is_valid(e));
+
+    // Default ctor without supervisor rejects dense writes until bound
+    auto unbound = std::make_unique<octulip::ecs::OctahedralRegistry>();
+    EXPECT_FALSE(unbound->set_component_dense(0, 0, val, sizeof(val)));
+    unbound->set_supervisor(*sup);
+    EXPECT_EQ(&unbound->raw_supervisor(), sup.get());
+
+    // Oversized component (> USABLE_DATA_SIZE) rejected (per_bank == 0)
+    const std::array<uint8_t, 1> dummy{1};
+    EXPECT_FALSE(unbound->set_component_dense(
+        1, 0, dummy.data(),
+        static_cast<uint32_t>(octulip::core::BankPayload::USABLE_DATA_SIZE + 1)));
+
+    // Multi-bank dense allocation (component size 4096 -> ~3 per bank -> idx 4 spans bank 2)
+    struct BigComp { std::array<uint8_t, 4096> bytes{}; };
+    BigComp big{};
+    big.bytes[0] = 0x42;
+    EXPECT_TRUE(unbound->set_component_dense(2, 0, &big, sizeof(big)));
+    EXPECT_TRUE(unbound->set_component_dense(2, 4, &big, sizeof(big)));
+    const auto* arena2 = unbound->arena(2);
+    ASSERT_NE(arena2, nullptr);
+    EXPECT_GE(arena2->banks.size(), 2u);
+    EXPECT_EQ(arena2->component_count, 5u);
+
+    // is_valid edge cases: null, out-of-range pool, out-of-range index
+    EXPECT_FALSE(unbound->is_valid(octulip::ecs::Entity{}));
+    EXPECT_FALSE(unbound->is_valid(octulip::ecs::Entity(0, 255, 1)));
+    EXPECT_FALSE(unbound->is_valid(octulip::ecs::Entity(100, 0, 1)));
+
+    // bind_storage + BankComponentStorage coverage
+    auto* bank = sup->grant_slab_slot(3);
+    ASSERT_NE(bank, nullptr);
+    bank->clear();
+    auto storage = unbound->bind_storage<float>(bank);
+    EXPECT_TRUE(storage.can_allocate(1));
+    const uint32_t idx = storage.push(3.5f);
+    EXPECT_EQ(idx, 0u);
+    EXPECT_FLOAT_EQ(storage.get(0), 3.5f);
+    EXPECT_EQ(storage.as_span().size(), 1u);
+    const auto& cstorage = storage;
+    EXPECT_FLOAT_EQ(cstorage.get(0), 3.5f);
+    EXPECT_EQ(cstorage.as_span().size(), 1u);
+    storage.clear();
+    EXPECT_EQ(storage.size(), 0u);
+    sup->return_slab_slot(3, bank);
+
+    unbound->reset_pool(2);
 }
