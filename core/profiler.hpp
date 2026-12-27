@@ -6,6 +6,7 @@
 #include <array>
 #include <string>
 #include <cstring>
+#include <cstdio>
 #include <memory>
 #include <thread>
 
@@ -36,7 +37,7 @@ constexpr size_t MAX_EVENTS_PER_THREAD = 65536;
 struct alignas(64) ThreadBuffer {
     std::atomic<uint32_t> event_count{0};
     uint32_t thread_id{0};
-    char name[32]{0};
+    std::array<char, 32> name{};
     std::array<ProfileEvent, MAX_EVENTS_PER_THREAD> events;
 
     void add_event(const char* n, const char* c, int64_t s, int64_t e) noexcept {
@@ -81,8 +82,7 @@ public:
         if (uint32_t idx = get().thread_index_.fetch_add(1, std::memory_order_relaxed); idx < MAX_THREADS) {
             auto buf = std::make_unique<ThreadBuffer>();
             buf->thread_id = idx;
-            std::strncpy(buf->name, name, 31);
-            buf->name[31] = '\0';
+            std::snprintf(buf->name.data(), buf->name.size(), "%s", name ? name : "");
             ThreadBuffer* raw = buf.get();
             get().thread_buffers_[idx] = std::move(buf);
             current_thread_buffer_ = raw;

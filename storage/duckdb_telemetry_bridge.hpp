@@ -160,7 +160,7 @@ class DuckDBTelemetryBridge {
         #endif
 
         std::atomic_ref<uint32_t>(running_).store(1, std::memory_order_release);
-        io_thread_ = std::thread([this]() { io_worker_loop(); });
+        io_thread_ = std::jthread([this]() { io_worker_loop(); });
         return true;
     }
 
@@ -294,7 +294,7 @@ class DuckDBTelemetryBridge {
 
     DuckDBBridgeConfig cfg_;
     SpscRing<TelemetrySample> ring_;
-    std::thread io_thread_;
+    std::jthread io_thread_;
     uint32_t running_{0};
     uint64_t persisted_samples_{0};
     uint64_t dropped_samples_{0};

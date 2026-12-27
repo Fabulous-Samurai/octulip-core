@@ -174,7 +174,7 @@ public:
     void start() {
         running_.store(true, std::memory_order_relaxed);
         for (uint32_t i = 0; i < workers_.size(); ++i) {
-            workers_[i] = std::thread([this, i]() {
+            workers_[i] = std::jthread([this, i]() {
                 if (pin_cores_) {
                     pin_worker(i);
                 }
@@ -230,9 +230,12 @@ public:
             if (all_empty()) {
                 // 3-fazli teyit (havada-gorev penceresine karsi)
                 bool confirmed = true;
-                for (int phase = 0; phase < 3 && confirmed; ++phase) {
+                for (int phase = 0; phase < 3; ++phase) {
                     cpu_relax();
-                    confirmed = all_empty();
+                    if (!all_empty()) {
+                        confirmed = false;
+                        break;
+                    }
                 }
                 if (confirmed) return true;
             }
@@ -416,7 +419,7 @@ private:
         }
     }
 
-    std::vector<std::thread> workers_;
+    std::vector<std::jthread> workers_;
     std::vector<std::unique_ptr<ChaseLevDeque>> deques_;
     std::vector<std::unique_ptr<Inbox>> inboxes_;
     std::atomic<bool> running_{false};
