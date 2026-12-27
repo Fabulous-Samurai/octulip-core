@@ -427,7 +427,7 @@ OCTULIP_API void octulip_math_batch_transform_aos(OctulipMat4 mat, float* aos_da
     soa_data.z = soa_z;
 
     octulip::math::Mat4 cpp_mat;
-    std::memcpy(cpp_mat.m, mat.m, sizeof(float) * 16);
+    std::memcpy(cpp_mat.m.data(), mat.m, sizeof(float) * 16);
 
     octulip::math::TransformPointsSOA(cpp_mat, soa_data, count);
 

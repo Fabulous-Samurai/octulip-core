@@ -29,6 +29,7 @@
 #include <atomic>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -169,9 +170,10 @@ class CoreRuntimeEngine {
     bool inspect_and_defend_pool(uint8_t pool_id, bool anomaly_detected) noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
         if (anomaly_detected) {
-            const auto bit = static_cast<uint8_t>(1u << pool_id);
+            const auto bit = static_cast<std::byte>(static_cast<uint8_t>(1u << pool_id));
             const uint8_t prev =
-                std::atomic_ref<uint8_t>(quarantined_mask_).fetch_or(bit, std::memory_order_acq_rel);
+                std::atomic_ref<uint8_t>(quarantined_mask_).fetch_or(
+                    std::to_integer<uint8_t>(bit), std::memory_order_acq_rel);
             sentinel_.poison_center(pool_id);
             if (sentinel_.extend_tentacles()) {
                 sentinel_.scan_centers();
@@ -180,7 +182,7 @@ class CoreRuntimeEngine {
                     ++sentinel_isolations_;
                     return true;
                 }
-            } else if ((prev & bit) == 0u &&
+            } else if ((static_cast<std::byte>(prev) & bit) == std::byte{0} &&
                        sentinel_.get_sphere_state() == colony::SphereState::Isolated) {
                 ++sentinel_isolations_;
                 return true;
@@ -193,11 +195,13 @@ class CoreRuntimeEngine {
 
     bool heal_pool(uint8_t pool_id) noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
-        const auto bit = static_cast<uint8_t>(1u << pool_id);
+        const auto bit = static_cast<std::byte>(static_cast<uint8_t>(1u << pool_id));
+        const std::byte clear_bit = ~bit;
         const uint8_t prev = std::atomic_ref<uint8_t>(quarantined_mask_)
-                                 .fetch_and(static_cast<uint8_t>(~bit), std::memory_order_acq_rel);
-        if ((prev & bit) == 0u) return false;
-        if ((prev & static_cast<uint8_t>(~bit)) == 0u) {
+                                 .fetch_and(std::to_integer<uint8_t>(clear_bit),
+                                            std::memory_order_acq_rel);
+        if ((static_cast<std::byte>(prev) & bit) == std::byte{0}) return false;
+        if ((static_cast<std::byte>(prev) & clear_bit) == std::byte{0}) {
             sentinel_.mitosis();
         }
         return true;
@@ -205,9 +209,9 @@ class CoreRuntimeEngine {
 
     [[nodiscard]] bool is_pool_quarantined(uint8_t pool_id) const noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
-        const uint8_t mask =
-            std::atomic_ref<const uint8_t>(quarantined_mask_).load(std::memory_order_acquire);
-        return (mask & static_cast<uint8_t>(1u << pool_id)) != 0u;
+        const auto mask = static_cast<std::byte>(
+            std::atomic_ref<const uint8_t>(quarantined_mask_).load(std::memory_order_acquire));
+        return (mask & static_cast<std::byte>(static_cast<uint8_t>(1u << pool_id))) != std::byte{0};
     }
 
     [[nodiscard]] uint8_t route_optimal_pool(uint8_t preferred_pool) const noexcept {

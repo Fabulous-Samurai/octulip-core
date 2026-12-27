@@ -1,6 +1,7 @@
 #pragma once
 
 #include "include/config.hpp"
+#include <array>
 #include <cstddef>
 
 namespace octulip::math {
@@ -16,7 +17,7 @@ struct alignas(64) Vec3SOA {
 };
 
 struct alignas(64) Mat4 {
-  float m[16];
+  std::array<float, 16> m;
 };
 
 // Array of Structures of Arrays (AoSoA) - GPU 256-bit+ veri yolları için optimal
@@ -24,9 +25,9 @@ struct alignas(64) Mat4 {
 // Bu yapı aynı zamanda "Structural Obfuscation" (Anti-Cheat) için kullanılacak.
 struct alignas(64) AoSoA8x3 {
     static constexpr size_t BLOCK_SIZE = 8;
-    float x[BLOCK_SIZE];
-    float y[BLOCK_SIZE];
-    float z[BLOCK_SIZE];
+    std::array<float, BLOCK_SIZE> x;
+    std::array<float, BLOCK_SIZE> y;
+    std::array<float, BLOCK_SIZE> z;
 };
 
 } // namespace octulip::math

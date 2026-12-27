@@ -227,17 +227,16 @@ public:
         };
 
         for (;;) {
-            if (all_empty()) {
-                // 3-fazli teyit (havada-gorev penceresine karsi)
-                bool confirmed = true;
+            // 3-fazli teyit (havada-gorev penceresine karsi)
+            const auto confirm_idle = [&]() noexcept {
                 for (int phase = 0; phase < 3; ++phase) {
                     cpu_relax();
-                    if (!all_empty()) {
-                        confirmed = false;
-                        break;
-                    }
+                    if (!all_empty()) return false;
                 }
-                if (confirmed) return true;
+                return true;
+            };
+            if (all_empty() && confirm_idle()) {
+                return true;
             }
             if (ch::steady_clock::now() > deadline) return false;
             cpu_relax();

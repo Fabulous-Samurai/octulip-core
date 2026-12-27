@@ -50,7 +50,9 @@ static_assert(verify_octahedral_symmetry(), "Oktahedral komşuluk simetrisi bozu
 
 // Hızlı bitmask komşuluk çözümleyicisi
 [[nodiscard]] constexpr uint8_t get_neighbor_pool(uint8_t pool_id, uint8_t edge_index) noexcept {
-    return OCTAHEDRAL_ADJACENCY[pool_id & 0x07][edge_index % EDGES_PER_POOL];
+    const size_t pool_slot = std::to_integer<size_t>(
+        static_cast<std::byte>(pool_id) & std::byte{0x07});
+    return OCTAHEDRAL_ADJACENCY[pool_slot][edge_index % EDGES_PER_POOL];
 }
 
 } // namespace octulip::supervisor

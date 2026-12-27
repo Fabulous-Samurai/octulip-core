@@ -1,8 +1,10 @@
 #pragma once
 
 #include "secure_cache_cell.hpp"
+#include <array>
 #include <cstdint>
 #include <cstring>
+#include <span>
 
 // Donanım Kripto Başlıkları
 #if defined(__x86_64__) || defined(_M_X64)
@@ -40,12 +42,14 @@ public:
 
     // Sabit Zamanlı Eşitlik Denetimi
     [[nodiscard]] static inline bool constant_time_memcmp(
-        const uint8_t* a,
-        const uint8_t* b,
-        size_t len) noexcept
+        std::span<const uint8_t> a,
+        std::span<const uint8_t> b) noexcept
     {
+        if (a.size() != b.size()) {
+            return false;
+        }
         uint8_t diff = 0;
-        for (size_t i = 0; i < len; ++i) {
+        for (size_t i = 0; i < a.size(); ++i) {
             diff |= (a[i] ^ b[i]);
         }
         return diff == 0;
@@ -135,10 +139,10 @@ public:
 
         // 1. Tag Doğrulaması (Sabit Zamanlı)
         __m128i expected_tag = _mm_aesenc_si128(in_vec[2], rkey);
-        alignas(16) uint8_t tag_buf[16];
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(tag_buf), expected_tag);
+        alignas(16) std::array<uint8_t, 16> tag_buf{};
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(tag_buf.data()), expected_tag);
 
-        if (!constant_time_memcmp(tag_buf, src_cell.header.auth_tag, 8)) {
+        if (!constant_time_memcmp(std::span<const uint8_t>(tag_buf.data(), 8), src_cell.header.auth_tag)) {
             return false;
         }
 
@@ -163,10 +167,10 @@ public:
 
         uint8x16_t last_blk = vld1q_u8(in_ptr + 32);
         uint8x16_t expected_tag = vaeseq_u8(last_blk, rkey);
-        uint8_t tag_buf[16];
-        vst1q_u8(tag_buf, expected_tag);
+        std::array<uint8_t, 16> tag_buf{};
+        vst1q_u8(tag_buf.data(), expected_tag);
 
-        if (!constant_time_memcmp(tag_buf, src_cell.header.auth_tag, 8)) {
+        if (!constant_time_memcmp(std::span<const uint8_t>(tag_buf.data(), 8), src_cell.header.auth_tag)) {
             return false;
         }
 
@@ -185,9 +189,9 @@ public:
 #else
         // v1.8.0 FIX: fallback path'te de tag doğrulanıyor (encode 0xAA yazar;
         // eski kod doğrulamayı atlıyordu — encode/decode tutarsızlığıydı).
-        alignas(8) uint8_t expect[8];
-        std::memset(expect, 0xAA, 8);
-        if (!constant_time_memcmp(expect, src_cell.header.auth_tag, 8)) {
+        alignas(8) std::array<uint8_t, 8> expect{};
+        std::memset(expect.data(), 0xAA, 8);
+        if (!constant_time_memcmp(expect, src_cell.header.auth_tag)) {
             return false;
         }
         #pragma unroll

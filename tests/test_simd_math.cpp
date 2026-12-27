@@ -132,7 +132,7 @@ TEST(SIMDMathTest, AoSToSoATransformAndBack) {
   }
 
   Mat4 mat;
-  std::memset(mat.m, 0, sizeof(mat.m));
+  std::memset(mat.m.data(), 0, sizeof(mat.m));
   mat.m[0] = 0.0f;
   mat.m[1] = 1.0f;
   mat.m[2] = 0.0f;

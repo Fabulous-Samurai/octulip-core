@@ -7,6 +7,7 @@
 #include <string>
 #include <cstring>
 #include <cstdio>
+#include <format>
 #include <memory>
 #include <thread>
 
@@ -82,7 +83,8 @@ public:
         if (uint32_t idx = get().thread_index_.fetch_add(1, std::memory_order_relaxed); idx < MAX_THREADS) {
             auto buf = std::make_unique<ThreadBuffer>();
             buf->thread_id = idx;
-            std::snprintf(buf->name.data(), buf->name.size(), "%s", name ? name : "");
+            const auto res = std::format_to_n(buf->name.data(), buf->name.size() - 1, "{}", name ? name : "");
+            *res.out = '\0';
             ThreadBuffer* raw = buf.get();
             get().thread_buffers_[idx] = std::move(buf);
             current_thread_buffer_ = raw;
