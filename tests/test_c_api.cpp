@@ -15,6 +15,8 @@
 
 #include <gtest/gtest.h>
 #include "c_api/octulip_c_api.h"
+#include "ecs/registry.hpp"
+#include "runtime/core_runtime_engine.hpp"
 
 #include <atomic>
 #include <bit>
@@ -210,6 +212,16 @@ void dispatch_guard_system(void*, uint32_t, uint32_t) {
 
 void runtime_test_task(void*, uint32_t) {
     g_runtime_task_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::atomic<uint32_t> g_idle_gate_entered{0};
+std::atomic<bool> g_idle_gate_open{false};
+
+void idle_blocker_task(void*, uint32_t) {
+    g_idle_gate_entered.fetch_add(1, std::memory_order_release);
+    while (!g_idle_gate_open.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
 }
 } // namespace
 
@@ -767,4 +779,179 @@ TEST(CApi, CoreEngineConfigFlagPermutations) {
     OctulipCoreEngineHandle invalid_engine = octulip_core_engine_create(&invalid);
     ASSERT_NE(invalid_engine, nullptr);
     octulip_core_engine_destroy(invalid_engine);
+}
+
+TEST(CApi, RuntimeWaitIdleTimeoutAndCompletion) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+    g_idle_gate_entered.store(0);
+    g_idle_gate_open.store(false);
+    g_runtime_task_count.store(0);
+
+    OctulipRuntimeHandle rt = octulip_runtime_create(1, false);
+    ASSERT_NE(rt, nullptr);
+    octulip_runtime_start(rt);
+
+    octulip_runtime_submit(rt, idle_blocker_task, nullptr, 0);
+    for (int i = 0; i < 100000 && g_idle_gate_entered.load() == 0; ++i) {
+        std::this_thread::yield();
+    }
+    ASSERT_EQ(g_idle_gate_entered.load(), 1u);
+
+    octulip_runtime_submit(rt, runtime_test_task, nullptr, 0);
+    EXPECT_EQ(octulip_runtime_wait_idle(rt, 1000), 0);
+
+    g_idle_gate_open.store(true);
+    EXPECT_EQ(octulip_runtime_wait_idle(rt, 2000000000ull), 1);
+    for (int i = 0; i < 100000 && g_runtime_task_count.load() == 0; ++i) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(g_runtime_task_count.load(), 1u);
+
+    octulip_runtime_stop(rt);
+    octulip_runtime_destroy(rt);
+}
+
+TEST(CApi, CoreEngineSubmitAndWaitIdleTimeout) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+    g_idle_gate_entered.store(0);
+    g_idle_gate_open.store(false);
+    g_runtime_task_count.store(0);
+
+    OctulipCoreEngineConfig cfg{};
+    cfg.requested_workers           = 1;
+    cfg.initial_slab_banks_per_pool = 1;
+    cfg.enable_crash_protection     = 0;
+    cfg.enable_rt_guard             = 0;
+    cfg.boost_worker_priority       = 0;
+    cfg.idle_policy                 = 1;
+    cfg.duckdb_path                 = ":memory:";
+    cfg.duckdb_threads              = 1;
+
+    OctulipCoreEngineHandle engine = octulip_core_engine_create(&cfg);
+    ASSERT_NE(engine, nullptr);
+
+    octulip_core_engine_submit(engine, idle_blocker_task, nullptr, 0);
+    for (int i = 0; i < 100000 && g_idle_gate_entered.load() == 0; ++i) {
+        std::this_thread::yield();
+    }
+    ASSERT_EQ(g_idle_gate_entered.load(), 1u);
+
+    octulip_core_engine_submit(engine, runtime_test_task, nullptr, 0);
+    EXPECT_EQ(octulip_core_engine_wait_idle(engine, 1000), 0);
+
+    g_idle_gate_open.store(true);
+    EXPECT_EQ(octulip_core_engine_wait_idle(engine, 2000000000ull), 1);
+    for (int i = 0; i < 100000 && g_runtime_task_count.load() == 0; ++i) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(g_runtime_task_count.load(), 1u);
+
+    octulip_core_engine_destroy(engine);
+}
+
+TEST(CApi, EcsDispatchDefensiveGuardBranches) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+
+    OctulipEngineHandle eng = octulip_engine_create();
+    ASSERT_NE(eng, nullptr);
+    ASSERT_TRUE(octulip_engine_init(eng));
+    OctulipEcsHandle ecs = octulip_ecs_create_registry(eng);
+    ASSERT_NE(ecs, nullptr);
+    OctulipRuntimeHandle rt = octulip_runtime_create(2, false);
+    ASSERT_NE(rt, nullptr);
+    octulip_runtime_start(rt);
+
+    auto* registry = static_cast<octulip::ecs::OctahedralRegistry*>(ecs);
+    const uint8_t comp[12]{};
+
+    // L506: arena exists but component_size == 0.
+    const uint64_t e7 = octulip_ecs_create_entity(ecs, 7);
+    ASSERT_NE(e7, 0u);
+    g_dispatch_guard_calls.store(0);
+    octulip_ecs_dispatch_system(rt, ecs, 7, 0, dispatch_guard_system);
+    EXPECT_EQ(g_dispatch_guard_calls.load(), 0u);
+
+    // L506: component_size latched (>0) but component_count == 0.
+    EXPECT_FALSE(octulip_ecs_set_component(
+        ecs, e7, comp, static_cast<uint32_t>(octulip::core::BankPayload::USABLE_DATA_SIZE + 1)));
+    octulip_ecs_dispatch_system(rt, ecs, 7, 0, dispatch_guard_system);
+    EXPECT_EQ(g_dispatch_guard_calls.load(), 0u);
+
+    // L511: per_bank == 0 while count > 0.
+    const uint64_t e4 = octulip_ecs_create_entity(ecs, 4);
+    ASSERT_NE(e4, 0u);
+    ASSERT_TRUE(octulip_ecs_set_component(ecs, e4, comp, sizeof(comp)));
+    auto* arena4 = const_cast<octulip::ecs::OctahedralRegistry::ComponentArena*>(
+        registry->arena(4));
+    ASSERT_NE(arena4, nullptr);
+    arena4->component_size = static_cast<uint32_t>(octulip::core::BankPayload::USABLE_DATA_SIZE + 1);
+    g_dispatch_guard_calls.store(0);
+    octulip_ecs_dispatch_system(rt, ecs, 4, 0, dispatch_guard_system);
+    EXPECT_EQ(g_dispatch_guard_calls.load(), 0u);
+    arena4->component_size = sizeof(comp);
+
+    // L528: num_tasks == 0 with count > 0 and no banks.
+    const uint64_t e5 = octulip_ecs_create_entity(ecs, 5);
+    ASSERT_NE(e5, 0u);
+    ASSERT_TRUE(octulip_ecs_set_component(ecs, e5, comp, sizeof(comp)));
+    auto* arena5 = const_cast<octulip::ecs::OctahedralRegistry::ComponentArena*>(
+        registry->arena(5));
+    ASSERT_NE(arena5, nullptr);
+    auto saved_banks = arena5->banks;
+    ASSERT_FALSE(saved_banks.empty());
+    arena5->banks.clear();
+    g_dispatch_guard_calls.store(0);
+    octulip_ecs_dispatch_system(rt, ecs, 5, 0, dispatch_guard_system);
+    EXPECT_EQ(g_dispatch_guard_calls.load(), 0u);
+    arena5->banks = std::move(saved_banks);
+
+    // L522/L545: extra unused bank trips the rem == 0 break in both loops.
+    const uint64_t e6 = octulip_ecs_create_entity(ecs, 6);
+    ASSERT_NE(e6, 0u);
+    ASSERT_TRUE(octulip_ecs_set_component(ecs, e6, comp, sizeof(comp)));
+    auto* arena6 = const_cast<octulip::ecs::OctahedralRegistry::ComponentArena*>(
+        registry->arena(6));
+    ASSERT_NE(arena6, nullptr);
+    arena6->banks.push_back(arena6->banks.front());
+    g_dispatch_guard_calls.store(0);
+    octulip_ecs_dispatch_system(rt, ecs, 6, sizeof(comp), dispatch_guard_system);
+    EXPECT_EQ(g_dispatch_guard_calls.load(), 1u);
+    arena6->banks.pop_back();
+
+    octulip_runtime_stop(rt);
+    octulip_runtime_destroy(rt);
+    octulip_ecs_destroy_registry(ecs);
+    octulip_engine_destroy(eng);
+}
+
+TEST(CApi, CoreEngineSummaryLockAndArenaFlags) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+
+    OctulipCoreEngineConfig cfg{};
+    cfg.requested_workers           = 1;
+    cfg.initial_slab_banks_per_pool = 1;
+    cfg.enable_crash_protection     = 0;
+    cfg.enable_rt_guard             = 0;
+    cfg.boost_worker_priority       = 0;
+    cfg.idle_policy                 = 1;
+    cfg.duckdb_path                 = ":memory:";
+    cfg.duckdb_threads              = 1;
+
+    OctulipCoreEngineHandle engine = octulip_core_engine_create(&cfg);
+    ASSERT_NE(engine, nullptr);
+
+    OctulipTelemetrySummary out{};
+    ASSERT_TRUE(octulip_core_engine_get_summary(engine, 4, &out));
+    EXPECT_EQ(out.arena_backed, 1);
+
+    auto* impl = static_cast<octulip::runtime::CoreRuntimeEngine*>(engine);
+    impl->pinned_arena().emergency_release();
+    ASSERT_TRUE(impl->memory_supervisor().initialize());
+
+    OctulipTelemetrySummary released{};
+    ASSERT_TRUE(octulip_core_engine_get_summary(engine, 4, &released));
+    EXPECT_EQ(released.memory_locked, 0);
+    EXPECT_EQ(released.arena_backed, 0);
+
+    octulip_core_engine_destroy(engine);
 }

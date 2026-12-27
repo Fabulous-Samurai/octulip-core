@@ -344,6 +344,21 @@ int main() {
         OCTU_CHECK(reg.arena(0)->banks.empty(), "Basarisiz grant arena'ya bank eklememeli");
     }
 
+    // 6.8 BankComponentStorage: null bank_ yolları (ctor, raw_data, const raw_data, clear)
+    {
+        using Storage = octulip::ecs::BankComponentStorage<Position3D>;
+        Storage storage(nullptr);
+        OCTU_CHECK(storage.size() == 0, "Null bank storage boyutu sifir olmali");
+        OCTU_CHECK(storage.raw_data() == nullptr, "Null bank raw_data nullptr olmali");
+        const Storage& cstorage = storage;
+        OCTU_CHECK(cstorage.raw_data() == nullptr, "Null bank const raw_data nullptr olmali");
+        OCTU_CHECK(storage.as_span().empty() && cstorage.as_span().empty(),
+                   "Null bank span bos olmali");
+        OCTU_CHECK(storage.can_allocate(), "Null bank can_allocate dogru olmali");
+        storage.clear();
+        OCTU_CHECK(storage.size() == 0, "Null bank clear sonrasi boyut sifir olmali");
+    }
+
     std::cout << " -> Registry API kapsam testleri tamamlandi.\n";
     std::cout << "[Octulip] Sprint 7 High-Performance ECS Testi Tamamlandi!\n";
     return 0;

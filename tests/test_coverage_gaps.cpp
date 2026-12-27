@@ -886,3 +886,106 @@ TEST(CoverageGapsTest, ProfilerThreadFallbackExhaustion) {
     EXPECT_LE(unique_ids.size(), 65u);
     EXPECT_GE(unique_slots.load(), 1);
 }
+
+TEST(CoverageGapsTest, SupervisorGuardAndLeaseRaceBranches) {
+    using octulip::supervisor::OctahedralMemorySupervisor;
+
+    OctahedralMemorySupervisor sup;
+    ASSERT_TRUE(sup.initialize(4));
+    constexpr uint8_t bad_pool = 255;
+
+    EXPECT_EQ(sup.grant_feed_slot(bad_pool), nullptr);
+    sup.commit_feed(bad_pool, 8);
+    EXPECT_EQ(sup.grant_grain_slot(bad_pool), nullptr);
+    sup.commit_grain(bad_pool);
+    EXPECT_EQ(sup.grant_harvest_slot(bad_pool), nullptr);
+    EXPECT_FALSE(sup.release_harvest_slot(bad_pool));
+
+    auto* slab = sup.grant_slab_slot(0);
+    ASSERT_NE(slab, nullptr);
+    sup.return_slab_slot(bad_pool, slab);
+    EXPECT_EQ(sup.slab_active_count(0), 1u);
+    sup.return_slab_slot(0, slab);
+    EXPECT_EQ(sup.slab_active_count(0), 0u);
+
+    // Valid pool with zero active leases takes the cur == 0 loop exit.
+    sup.bridge_harvest_release_locked(0, 0, 0);
+
+    // Concurrent release of a single lease exercises the decrement CAS retry path.
+    for (int round = 0; round < 32; ++round) {
+        ASSERT_NE(sup.grant_feed_slot(0), nullptr);
+        sup.commit_feed(0, 8);
+        ASSERT_NE(sup.grant_grain_slot(0), nullptr);
+        sup.commit_grain(0);
+        ASSERT_NE(sup.bridge_harvest_acquire_locked(0, 0), nullptr);
+
+        std::atomic<int> ready{0};
+        std::atomic<bool> go{false};
+        std::array<std::thread, 4> releasers;
+        for (auto& t : releasers) {
+            t = std::thread([&]() {
+                ready.fetch_add(1, std::memory_order_acq_rel);
+                while (!go.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+                sup.bridge_harvest_release_locked(0, 0, 0);
+            });
+        }
+        while (ready.load(std::memory_order_acquire) < 4) {
+            std::this_thread::yield();
+        }
+        go.store(true, std::memory_order_release);
+        for (auto& t : releasers) {
+            t.join();
+        }
+    }
+}
+
+TEST(CoverageGapsTest, ReorderBufferWindowBoundsAndSlotStates) {
+    auto rb = std::make_unique<octulip::protocol::ReorderBuffer<16>>();
+    octulip::security::SecureCacheCell pkt{};
+
+    // expected == 1, window is [1, 16]: upper boundary 17 is rejected.
+    pkt.header.sequence_id = 17;
+    EXPECT_FALSE(rb->receive_packet(pkt));
+
+    // Pop with Empty (not Ready) target slot.
+    EXPECT_FALSE(rb->commit_next().has_value());
+
+    // Future packet accepted, but expected slot is still not Ready.
+    pkt.header.sequence_id = 2;
+    EXPECT_TRUE(rb->receive_packet(pkt));
+    EXPECT_FALSE(rb->commit_next().has_value());
+
+    // Duplicate receive on a Ready slot is rejected.
+    EXPECT_FALSE(rb->receive_packet(pkt));
+
+    // Accept upper boundary seq 16 and current seq 1.
+    pkt.header.sequence_id = 16;
+    EXPECT_TRUE(rb->receive_packet(pkt));
+    pkt.header.sequence_id = 1;
+    EXPECT_TRUE(rb->receive_packet(pkt));
+
+    auto first = rb->commit_next();
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->header.sequence_id, 1u);
+
+    // Stale packet below expected is rejected.
+    pkt.header.sequence_id = 1;
+    EXPECT_FALSE(rb->receive_packet(pkt));
+
+    auto second = rb->commit_next();
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(second->header.sequence_id, 2u);
+
+    for (uint32_t seq = 3; seq <= 16; ++seq) {
+        if (seq != 16) {
+            pkt.header.sequence_id = seq;
+            ASSERT_TRUE(rb->receive_packet(pkt));
+        }
+        auto out = rb->commit_next();
+        ASSERT_TRUE(out.has_value());
+        EXPECT_EQ(out->header.sequence_id, seq);
+    }
+    EXPECT_EQ(rb->get_expected_seq(), 17u);
+}

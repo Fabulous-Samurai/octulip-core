@@ -1058,7 +1058,7 @@ TEST(TieredMemory, ReadGuardEmptyValidMoveAssignAndSelfMove) {
 // 23. PagedBumpArena Multi-Chunk Growth, HWM Activation & Oversized Drop
 // ---------------------------------------------------------------------------
 TEST(TieredMemory, PagedBumpArenaMultiChunkGrowthHwmAndOversizedFailure) {
-    using Arena = PagedBumpArena<512, 8, 50, 64>;
+    using Arena = PagedBumpArena<1024, 4, 50, 64>;
     static_assert(Arena::total_capacity() == 4096);
     static_assert(Arena::ShieldType::capacity() == 2048);
 
@@ -1066,8 +1066,8 @@ TEST(TieredMemory, PagedBumpArenaMultiChunkGrowthHwmAndOversizedFailure) {
     const void* shield_ptr = static_cast<const void*>(&arena.shield());
     EXPECT_EQ(arena.total_capacity(), 4096u);
 
-    for (uint32_t m = 1; m <= 6; ++m) {
-        auto r = arena.allocate(TierBlockMeta{TierTag::StaticAsset, m, 0}, 512);
+    for (uint32_t m = 1; m <= 3; ++m) {
+        auto r = arena.allocate(TierBlockMeta{TierTag::StaticAsset, m, 0}, 1024);
         ASSERT_TRUE(r.accepted());
         EXPECT_FALSE(r.from_shield);
         EXPECT_EQ(r.chunk_index, m - 1u);
@@ -1075,29 +1075,29 @@ TEST(TieredMemory, PagedBumpArenaMultiChunkGrowthHwmAndOversizedFailure) {
     }
     EXPECT_EQ(arena.used_bytes(), 3072u);
 
-    auto seventh = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 7, 0}, 512);
-    ASSERT_TRUE(seventh.accepted());
-    EXPECT_FALSE(seventh.from_shield);
-    EXPECT_EQ(seventh.chunk_index, 6u);
-    EXPECT_EQ(arena.used_bytes(), 3584u);
+    auto fourth = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 4, 0}, 1024);
+    ASSERT_TRUE(fourth.accepted());
+    EXPECT_FALSE(fourth.from_shield);
+    EXPECT_EQ(fourth.chunk_index, 3u);
+    EXPECT_EQ(arena.used_bytes(), 4096u);
     EXPECT_TRUE(arena.shield_active());
     EXPECT_EQ(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
 
-    auto eighth = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 8, 0}, 512);
-    ASSERT_TRUE(eighth.accepted());
-    EXPECT_TRUE(eighth.from_shield);
-    EXPECT_EQ(eighth.chunk_index, UINT32_MAX);
-    EXPECT_EQ(arena.shield().used_bytes(), 512u);
-    EXPECT_EQ(arena.used_bytes(), 3584u);
+    auto fifth = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 5, 0}, 1024);
+    ASSERT_TRUE(fifth.accepted());
+    EXPECT_TRUE(fifth.from_shield);
+    EXPECT_EQ(fifth.chunk_index, UINT32_MAX);
+    EXPECT_EQ(arena.shield().used_bytes(), 1024u);
+    EXPECT_EQ(arena.used_bytes(), 4096u);
 
     auto oversized = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 9, 0}, 8192);
     EXPECT_FALSE(oversized.accepted());
     EXPECT_EQ(oversized.ptr, nullptr);
     EXPECT_EQ(oversized.chunk_index, UINT32_MAX);
     EXPECT_FALSE(oversized.from_shield);
-    EXPECT_EQ(arena.shield().used_bytes(), 512u);
+    EXPECT_EQ(arena.shield().used_bytes(), 1024u);
     EXPECT_EQ(arena.dropped_count(), 1u);
-    EXPECT_EQ(arena.persisted_count(), 8u);
+    EXPECT_EQ(arena.persisted_count(), 5u);
     EXPECT_EQ(arena.persisted_count() + arena.dropped_count(), arena.sent_count());
 
     arena.reset_all();
@@ -1111,7 +1111,7 @@ TEST(TieredMemory, PagedBumpArenaMultiChunkGrowthHwmAndOversizedFailure) {
 // 24. PagedBumpArena Alignment Padding & Reclaim-vs-Reset Semantics
 // ---------------------------------------------------------------------------
 TEST(TieredMemory, PagedBumpArenaAlignmentPaddingAndMissionReclaimVsReset) {
-    using Arena = PagedBumpArena<512, 4, 50, 64>;
+    using Arena = PagedBumpArena<1024, 2, 50, 64>;
     Arena arena;
     const TierBlockMeta m{TierTag::TelemetryFrame, 77, 500};
 
@@ -1150,4 +1150,313 @@ TEST(TieredMemory, PagedBumpArenaAlignmentPaddingAndMissionReclaimVsReset) {
     ASSERT_TRUE(reused.accepted());
     EXPECT_EQ(reused.chunk_index, 0u);
     EXPECT_EQ(arena.used_bytes(), 64u);
+}
+
+namespace {
+
+using Paged8  = PagedBumpArena<1024, 8, 50, 64>;
+using Paged10 = PagedBumpArena<1024, 10, 50, 64>;
+using Paged4  = PagedBumpArena<1024, 4, 50, 64>;
+using Paged2  = PagedBumpArena<1024, 2, 50, 64>;
+
+template <typename Arena>
+void exercisePagedGuardAndBumpBranches() {
+    constexpr std::size_t kChunk = Arena::kChunkBytes;
+    const TierBlockMeta ok{TierTag::StaticAsset, 1, 0};
+
+    {
+        Arena a;
+        EXPECT_FALSE(a.allocate(TierBlockMeta{TierTag::HotScratch, 1, 1'000'000}, 64).accepted());
+        EXPECT_FALSE(a.allocate(TierBlockMeta{TierTag::TelemetryFrame, 1, 249}, 64).accepted());
+        EXPECT_FALSE(a.allocate(ok, 0).accepted());
+        EXPECT_FALSE(a.allocate(ok, 64, 0).accepted());
+        EXPECT_FALSE(a.allocate(ok, 64, 3).accepted());
+        EXPECT_FALSE(a.allocate(ok, 64, 6).accepted());
+    }
+
+    {
+        Arena a;
+        TierBlockMeta m1{TierTag::StaticAsset, 11, 0};
+        TierBlockMeta m2{TierTag::StaticAsset, 22, 0};
+        auto r1 = a.allocate(m1, 64);
+        auto r2 = a.allocate(m1, 64);
+        auto r3 = a.allocate(m2, 64);
+        ASSERT_TRUE(r1.accepted());
+        ASSERT_TRUE(r2.accepted());
+        ASSERT_TRUE(r3.accepted());
+        EXPECT_EQ(r1.chunk_index, r2.chunk_index);
+        EXPECT_NE(r3.chunk_index, r1.chunk_index);
+
+        auto big = a.allocate(m1, kChunk);
+        ASSERT_TRUE(big.accepted());
+        EXPECT_NE(big.chunk_index, r1.chunk_index);
+    }
+
+    {
+        Arena a;
+        TierBlockMeta m1{TierTag::StaticAsset, 33, 0};
+        ASSERT_TRUE(a.allocate(m1, 64).accepted());
+        auto aligned = a.allocate(m1, 1, 2 * kChunk);
+        ASSERT_TRUE(aligned.accepted());
+        EXPECT_EQ(aligned.chunk_index, 1u);
+    }
+
+    {
+        Arena a;
+        (void)a.allocate(TierBlockMeta{TierTag::StaticAsset, 44, 0}, kChunk + 1);
+    }
+}
+
+template <typename Arena>
+void exercisePagedHwmAndFallbackBranches() {
+    constexpr std::size_t kChunk     = Arena::kChunkBytes;
+    constexpr std::size_t kNum       = Arena::kNumChunks;
+    constexpr std::size_t kTotal     = Arena::kTotalCapacity;
+    constexpr std::size_t kShieldCap = Arena::ShieldType::capacity();
+    using ShieldT = typename Arena::ShieldType;
+
+    {
+        Arena a;
+        auto& sh = const_cast<ShieldT&>(a.shield());
+        EXPECT_EQ(sh.try_alloc(0), nullptr);
+        EXPECT_EQ(sh.try_alloc(1, 0), nullptr);
+        EXPECT_EQ(sh.try_alloc(1, 3), nullptr);
+        EXPECT_EQ(sh.try_alloc(1, 6), nullptr);
+        void* p = sh.try_alloc(1, 64);
+        ASSERT_NE(p, nullptr);
+        std::size_t big_align = 1;
+        while (big_align <= kShieldCap) big_align <<= 1;
+        EXPECT_EQ(sh.try_alloc(1, big_align), nullptr);
+        sh.reset();
+        EXPECT_EQ(sh.try_alloc(kShieldCap + 1, 64), nullptr);
+        sh.reset();
+        ASSERT_NE(sh.try_alloc(kShieldCap, 64), nullptr);
+        EXPECT_EQ(sh.try_alloc(1, 64), nullptr);
+    }
+
+    {
+        Arena a;
+        for (std::size_t i = 0; i < kNum; ++i) {
+            auto r = a.allocate(
+                TierBlockMeta{TierTag::StaticAsset, static_cast<uint32_t>(100 + i), 0},
+                kChunk);
+            ASSERT_TRUE(r.accepted());
+            EXPECT_FALSE(r.from_shield);
+            EXPECT_NE(r.chunk_index, UINT32_MAX);
+            if (a.shield_active()) break;
+        }
+        ASSERT_TRUE(a.shield_active());
+
+        auto from_sh = a.allocate(TierBlockMeta{TierTag::StaticAsset, 777, 0}, 64);
+        ASSERT_TRUE(from_sh.accepted());
+        EXPECT_TRUE(from_sh.from_shield);
+        EXPECT_EQ(from_sh.chunk_index, UINT32_MAX);
+
+        auto fail = a.allocate(TierBlockMeta{TierTag::StaticAsset, 778, 0}, kShieldCap);
+        EXPECT_FALSE(fail.accepted());
+        EXPECT_TRUE(a.shield_active());
+    }
+
+    {
+        Arena a;
+        for (std::size_t i = 0; i < kNum; ++i) {
+            auto r = a.allocate(
+                TierBlockMeta{TierTag::StaticAsset, static_cast<uint32_t>(200 + i), 0},
+                384);
+            ASSERT_TRUE(r.accepted());
+            EXPECT_FALSE(r.from_shield);
+        }
+        EXPECT_FALSE(a.shield_active());
+
+        for (std::size_t i = 0; i < kNum; ++i) {
+            auto r = a.allocate(
+                TierBlockMeta{TierTag::StaticAsset, static_cast<uint32_t>(200 + i), 0},
+                640);
+            ASSERT_TRUE(r.accepted());
+            EXPECT_FALSE(r.from_shield);
+            if (cpn_guard::can_cold_to_shield(a.used_bytes(), kTotal)) break;
+        }
+        EXPECT_TRUE(cpn_guard::can_cold_to_shield(a.used_bytes(), kTotal));
+        EXPECT_FALSE(a.shield_active());
+
+        auto r = a.allocate(TierBlockMeta{TierTag::StaticAsset, 299, 0}, 64);
+        ASSERT_TRUE(r.accepted());
+        EXPECT_TRUE(r.from_shield);
+        EXPECT_TRUE(a.shield_active());
+    }
+
+    {
+        Arena a;
+        for (std::size_t i = 0; i < kNum; ++i) {
+            auto r = a.allocate(
+                TierBlockMeta{TierTag::StaticAsset, static_cast<uint32_t>(300 + i), 0},
+                1);
+            ASSERT_TRUE(r.accepted());
+            EXPECT_FALSE(r.from_shield);
+        }
+        EXPECT_FALSE(a.shield_active());
+        EXPECT_FALSE(cpn_guard::can_cold_to_shield(a.used_bytes(), kTotal));
+
+        auto s1 = a.allocate(TierBlockMeta{TierTag::StaticAsset, 400, 0}, 1);
+        ASSERT_TRUE(s1.accepted());
+        EXPECT_TRUE(s1.from_shield);
+        EXPECT_TRUE(a.shield_active());
+        EXPECT_EQ(s1.chunk_index, UINT32_MAX);
+
+        auto s2 = a.allocate(TierBlockMeta{TierTag::StaticAsset, 401, 0}, 1);
+        ASSERT_TRUE(s2.accepted());
+        EXPECT_TRUE(s2.from_shield);
+
+        auto s3 = a.allocate(TierBlockMeta{TierTag::StaticAsset, 402, 0}, kShieldCap);
+        EXPECT_FALSE(s3.accepted());
+        EXPECT_EQ(a.shield().used_bytes(), 65u);
+    }
+
+    {
+        Arena a;
+        auto r = a.allocate(TierBlockMeta{TierTag::StaticAsset, 500, 0}, kChunk + 1);
+        EXPECT_EQ(r.accepted(), kShieldCap >= kChunk + 1);
+        if (r.accepted()) {
+            EXPECT_TRUE(r.from_shield);
+        }
+    }
+
+    {
+        Arena a;
+        EXPECT_EQ(a.reclaim_mission(12345), 0u);
+        auto r1 = a.allocate(TierBlockMeta{TierTag::StaticAsset, 600, 0}, 1);
+        auto r2 = a.allocate(TierBlockMeta{TierTag::StaticAsset, 601, 0}, 1);
+        ASSERT_TRUE(r1.accepted());
+        ASSERT_TRUE(r2.accepted());
+        EXPECT_EQ(a.reclaim_mission(99999), 0u);
+        EXPECT_EQ(a.reclaim_mission(600), 1u);
+        EXPECT_FALSE(a.shield_active());
+    }
+
+    {
+        Arena a;
+        for (std::size_t i = 0; i < kNum; ++i) {
+            auto r = a.allocate(
+                TierBlockMeta{TierTag::StaticAsset, static_cast<uint32_t>(700 + i), 0},
+                1);
+            ASSERT_TRUE(r.accepted());
+        }
+        auto force = a.allocate(TierBlockMeta{TierTag::StaticAsset, 799, 0}, 1);
+        ASSERT_TRUE(force.accepted());
+        ASSERT_TRUE(force.from_shield);
+        ASSERT_TRUE(a.shield_active());
+        const void* shield_ptr = static_cast<const void*>(&a.shield());
+
+        EXPECT_EQ(a.reclaim_mission(700), 1u);
+        EXPECT_TRUE(a.shield_active());
+        EXPECT_EQ(static_cast<const void*>(a.active_route_ptr()), shield_ptr);
+    }
+
+    {
+        Arena a;
+        for (std::size_t i = 0; i < kNum; ++i) {
+            auto r = a.allocate(
+                TierBlockMeta{TierTag::StaticAsset, static_cast<uint32_t>(800 + i), 0},
+                kChunk);
+            ASSERT_TRUE(r.accepted());
+            if (a.shield_active()) break;
+        }
+        ASSERT_TRUE(a.shield_active());
+        ASSERT_TRUE(cpn_guard::can_cold_to_shield(a.used_bytes(), kTotal));
+        const void* shield_ptr = static_cast<const void*>(&a.shield());
+
+        EXPECT_EQ(a.reclaim_mission(999999), 0u);
+        EXPECT_TRUE(a.shield_active());
+        EXPECT_EQ(static_cast<const void*>(a.active_route_ptr()), shield_ptr);
+    }
+}
+
+template <std::size_t N>
+void exerciseFrozenBranches() {
+    using Arena = FrozenArena<N>;
+    Arena frozen;
+    std::array<std::byte, 64> buf{};
+    std::memset(buf.data(), 0x22, buf.size());
+
+    EXPECT_FALSE(frozen.is_slot_allocated(static_cast<uint32_t>(N)));
+    EXPECT_FALSE(frozen.is_slot_allocated(UINT32_MAX));
+    EXPECT_FALSE(static_cast<bool>(frozen.acquire_view(static_cast<uint32_t>(N))));
+    EXPECT_FALSE(frozen.unpin(static_cast<uint32_t>(N)));
+    EXPECT_FALSE(static_cast<bool>(frozen.acquire_view(0)));
+    EXPECT_FALSE(frozen.is_slot_allocated(0));
+    EXPECT_FALSE(frozen.unpin(0));
+
+    EXPECT_EQ(frozen.mark_mission_done(1), 0u);
+
+    EXPECT_EQ(frozen.seal_and_publish(std::span<const std::byte>{}, 1,
+                                      TierTag::StaticAsset,
+                                      FrozenLifetime::PipelineScoped, false),
+              nullptr);
+    EXPECT_EQ(frozen.seal_and_publish(buf, 1, TierTag::ComputeIntermediate,
+                                      FrozenLifetime::PipelineScoped),
+              nullptr);
+    EXPECT_EQ(frozen.seal_and_publish(buf, 1, TierTag::HotScratch,
+                                      FrozenLifetime::PipelineScoped),
+              nullptr);
+    EXPECT_EQ(frozen.seal_and_publish(std::span<const std::byte>{}, 1,
+                                      TierTag::StaticAsset,
+                                      FrozenLifetime::PipelineScoped, true),
+              nullptr);
+    EXPECT_EQ(frozen.free_slots(), static_cast<uint32_t>(N));
+
+    const FrozenView* pipe = frozen.seal_and_publish(
+        buf, 10, TierTag::TelemetryFrame, FrozenLifetime::PipelineScoped);
+    ASSERT_NE(pipe, nullptr);
+    const uint32_t pslot = pipe->slot_index;
+    EXPECT_TRUE(frozen.is_slot_allocated(pslot));
+    {
+        auto g = frozen.acquire_view(pslot);
+        ASSERT_TRUE(static_cast<bool>(g));
+        g.release();
+    }
+
+    const FrozenView* pin = frozen.seal_and_publish(
+        buf, 10, TierTag::TelemetryFrame, FrozenLifetime::ResidentPinned);
+    ASSERT_NE(pin, nullptr);
+    const uint32_t pinslot = pin->slot_index;
+
+    EXPECT_FALSE(frozen.unpin(pslot));
+    EXPECT_EQ(frozen.mark_mission_done(999), 0u);
+    EXPECT_EQ(frozen.mark_mission_done(10), 1u);
+    EXPECT_FALSE(static_cast<bool>(frozen.acquire_view(pslot)));
+    EXPECT_TRUE(frozen.unpin(pinslot));
+    EXPECT_EQ(frozen.reclaim_completed(), 2u);
+    EXPECT_EQ(frozen.free_slots(), static_cast<uint32_t>(N));
+
+    std::array<const FrozenView*, N> views{};
+    for (std::size_t i = 0; i < N; ++i) {
+        views[i] = frozen.seal_and_publish(
+            buf, 20, TierTag::StaticAsset, FrozenLifetime::PipelineScoped);
+        ASSERT_NE(views[i], nullptr);
+    }
+    EXPECT_EQ(frozen.free_slots(), 0u);
+    EXPECT_EQ(frozen.seal_and_publish(
+                  buf, 20, TierTag::StaticAsset, FrozenLifetime::PipelineScoped),
+              nullptr);
+}
+
+} // namespace
+
+TEST(TieredMemory, PagedBumpArenaBranchMatrixAllInstantiations) {
+    exercisePagedGuardAndBumpBranches<Paged8>();
+    exercisePagedGuardAndBumpBranches<Paged10>();
+    exercisePagedGuardAndBumpBranches<Paged4>();
+    exercisePagedGuardAndBumpBranches<Paged2>();
+    exercisePagedHwmAndFallbackBranches<Paged8>();
+    exercisePagedHwmAndFallbackBranches<Paged10>();
+    exercisePagedHwmAndFallbackBranches<Paged4>();
+    exercisePagedHwmAndFallbackBranches<Paged2>();
+    SUCCEED();
+}
+
+TEST(TieredMemory, FrozenArenaBranchMatrixAllInstantiations) {
+    exerciseFrozenBranches<8>();
+    exerciseFrozenBranches<4>();
+    exerciseFrozenBranches<2>();
+    SUCCEED();
 }
