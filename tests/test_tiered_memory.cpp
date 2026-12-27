@@ -8,6 +8,8 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <span>
+#include <utility>
 
 #if defined(_WIN32)
   #include <windows.h>
@@ -205,4 +207,660 @@ TEST(TieredMemory, FrozenEpochGuardReclaimsOnExit) {
 
     EXPECT_FALSE(frozen.is_slot_allocated(slot_idx));
     EXPECT_EQ(frozen.free_slots(), free_before);
+}
+
+// ---------------------------------------------------------------------------
+// 6. Runtime CPN Guard Edge Branches & Policy Table Values
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, CpnGuardRuntimeBranchesAndPolicyTable) {
+    const auto& hot = tier_policy(TierTag::HotScratch);
+    EXPECT_FALSE(hot.allows_cold);
+    EXPECT_FALSE(hot.allows_frozen);
+    EXPECT_EQ(hot.cold_threshold_ns, UINT64_MAX);
+
+    const auto& ci = tier_policy(TierTag::ComputeIntermediate);
+    EXPECT_TRUE(ci.allows_cold);
+    EXPECT_FALSE(ci.allows_frozen);
+    EXPECT_EQ(ci.cold_threshold_ns, 500u);
+
+    const auto& tel = tier_policy(TierTag::TelemetryFrame);
+    EXPECT_TRUE(tel.allows_cold);
+    EXPECT_TRUE(tel.allows_frozen);
+    EXPECT_EQ(tel.cold_threshold_ns, 250u);
+
+    const auto& asset = tier_policy(TierTag::StaticAsset);
+    EXPECT_TRUE(asset.allows_cold);
+    EXPECT_TRUE(asset.allows_frozen);
+    EXPECT_EQ(asset.cold_threshold_ns, 0u);
+
+    EXPECT_FALSE(cpn_guard::can_cold_to_shield(0, 0));
+    EXPECT_FALSE(cpn_guard::can_cold_to_shield(100, 0));
+    EXPECT_FALSE(cpn_guard::can_cold_to_shield(0, 100));
+
+    EXPECT_FALSE(cpn_guard::can_seal_to_frozen(false, false));
+    EXPECT_TRUE(cpn_guard::can_seal_to_frozen(false, true));
+
+    EXPECT_FALSE(cpn_guard::can_reclaim_frozen(false, 0u));
+    EXPECT_FALSE(cpn_guard::can_reclaim_frozen(false, 3u));
+    EXPECT_FALSE(cpn_guard::can_reclaim_frozen(true, 1u));
+    EXPECT_TRUE(cpn_guard::can_reclaim_frozen(true, 0u));
+
+    EXPECT_FALSE(cpn_guard::can_hot_to_cold(TierTag::ComputeIntermediate, 499u));
+    EXPECT_TRUE(cpn_guard::can_hot_to_cold(TierTag::ComputeIntermediate, 500u));
+    EXPECT_FALSE(cpn_guard::can_hot_to_cold(TierTag::TelemetryFrame, 249u));
+    EXPECT_TRUE(cpn_guard::can_hot_to_cold(TierTag::TelemetryFrame, 250u));
+    EXPECT_FALSE(cpn_guard::can_hot_to_cold(TierTag::HotScratch, UINT64_MAX));
+}
+
+// ---------------------------------------------------------------------------
+// 7. BufferShieldArena Standalone Bounds, Alignment & Reset
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, BufferShieldArenaStandaloneAllocAndReset) {
+    using Shield = BufferShieldArena<1000, 50, 64>;
+    static_assert(Shield::kRawShieldBytes == 500);
+    static_assert(Shield::capacity() == 512);
+
+    Shield shield;
+    EXPECT_EQ(Shield::capacity(), 512u);
+    EXPECT_EQ(Shield::shield_percent(), 50u);
+    EXPECT_FALSE(shield.is_active());
+    EXPECT_EQ(shield.used_bytes(), 0u);
+
+    EXPECT_EQ(shield.try_alloc(0), nullptr);
+    EXPECT_EQ(shield.try_alloc(1, 0), nullptr);
+    EXPECT_EQ(shield.try_alloc(1, 3), nullptr);
+    EXPECT_EQ(shield.try_alloc(1, 6), nullptr);
+    EXPECT_EQ(shield.used_bytes(), 0u);
+
+    auto* p1 = shield.try_alloc(1);
+    ASSERT_NE(p1, nullptr);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(p1) % 64u, 0u);
+    EXPECT_EQ(shield.used_bytes(), 1u);
+
+    auto* p2 = shield.try_alloc(1);
+    ASSERT_NE(p2, nullptr);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(p2) % 64u, 0u);
+    EXPECT_EQ(p2 - p1, 64);
+    EXPECT_EQ(shield.used_bytes(), 65u);
+
+    EXPECT_EQ(shield.try_alloc(1024), nullptr);
+    EXPECT_EQ(shield.used_bytes(), 65u);
+
+    shield.activate();
+    EXPECT_TRUE(shield.is_active());
+
+    shield.reset();
+    EXPECT_FALSE(shield.is_active());
+    EXPECT_EQ(shield.used_bytes(), 0u);
+
+    auto* full = shield.try_alloc(512);
+    ASSERT_NE(full, nullptr);
+    EXPECT_EQ(shield.used_bytes(), 512u);
+    EXPECT_EQ(shield.try_alloc(1), nullptr);
+    EXPECT_EQ(shield.used_bytes(), 512u);
+
+    shield.reset();
+    auto* a32 = shield.try_alloc(1, 32);
+    auto* b32 = shield.try_alloc(1, 32);
+    ASSERT_NE(a32, nullptr);
+    ASSERT_NE(b32, nullptr);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(a32) % 32u, 0u);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(b32) % 32u, 0u);
+    EXPECT_EQ(b32 - a32, 32);
+    EXPECT_EQ(shield.used_bytes(), 33u);
+}
+
+// ---------------------------------------------------------------------------
+// 8. OS Page Helpers Edge Cases
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, OsPageHelpersEdgeCases) {
+    const std::size_t ps = os_page::page_size();
+    ASSERT_GT(ps, 0u);
+
+    EXPECT_EQ(os_page::align_to_page(0), 0u);
+    EXPECT_EQ(os_page::align_to_page(1), ps);
+    EXPECT_EQ(os_page::align_to_page(ps), ps);
+    EXPECT_EQ(os_page::align_to_page(ps + 1), ps * 2);
+
+    EXPECT_FALSE(os_page::set_read_only(nullptr, ps));
+    EXPECT_FALSE(os_page::set_read_only(nullptr, 0));
+
+    os_page::free_pages(nullptr, ps);
+    os_page::free_pages(nullptr, 0);
+
+    void* page = os_page::alloc_rw(ps);
+    ASSERT_NE(page, nullptr);
+    std::memset(page, 0x11, ps);
+    EXPECT_FALSE(os_page::set_read_only(page, 0));
+    EXPECT_TRUE(os_page::set_read_only(page, ps));
+    os_page::free_pages(page, ps);
+}
+
+// ---------------------------------------------------------------------------
+// 9. FrozenArena Bounds, Empty/Oversized Seal Guards & Invalid Handles
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, FrozenArenaBoundsAndInvalidPolicies) {
+    FrozenArena<4> frozen;
+    ASSERT_EQ(frozen.free_slots(), 4u);
+    EXPECT_EQ(frozen.active_mask(), 0u);
+
+    EXPECT_FALSE(frozen.is_slot_allocated(0));
+    EXPECT_FALSE(frozen.is_slot_allocated(4));
+    EXPECT_FALSE(frozen.is_slot_allocated(UINT32_MAX));
+
+    EXPECT_FALSE(static_cast<bool>(frozen.acquire_view(4)));
+    EXPECT_FALSE(static_cast<bool>(frozen.acquire_view(0)));
+    EXPECT_EQ(frozen.free_slots(), 4u);
+    EXPECT_EQ(frozen.active_mask(), 0u);
+
+    EXPECT_EQ(frozen.mark_mission_done(77), 0u);
+    EXPECT_EQ(frozen.reclaim_completed(), 0u);
+    EXPECT_FALSE(frozen.unpin(4));
+    EXPECT_FALSE(frozen.unpin(0));
+
+    std::array<std::byte, 64> data{};
+
+    EXPECT_EQ(frozen.seal_and_publish(std::span<const std::byte>{}, 1,
+                                      TierTag::TelemetryFrame,
+                                      FrozenLifetime::PipelineScoped),
+              nullptr);
+    EXPECT_EQ(frozen.seal_and_publish(data, 1, TierTag::HotScratch,
+                                      FrozenLifetime::PipelineScoped),
+              nullptr);
+    EXPECT_EQ(frozen.seal_and_publish(data, 1, TierTag::ComputeIntermediate,
+                                      FrozenLifetime::PipelineScoped),
+              nullptr);
+    EXPECT_EQ(frozen.seal_and_publish(std::span<const std::byte>{}, 1,
+                                      TierTag::StaticAsset,
+                                      FrozenLifetime::PipelineScoped, false),
+              nullptr);
+    EXPECT_EQ(frozen.seal_and_publish(std::span<const std::byte>{}, 1,
+                                      TierTag::StaticAsset,
+                                      FrozenLifetime::PipelineScoped, true),
+              nullptr);
+    EXPECT_EQ(frozen.free_slots(), 4u);
+    EXPECT_EQ(frozen.active_mask(), 0u);
+}
+
+// ---------------------------------------------------------------------------
+// 10. FrozenArena Slot Capacity, Active Mask, Guard Moves & Reuse
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, FrozenArenaCapacityMaskAndGuardMoves) {
+    FrozenArena<4> frozen;
+    std::array<std::byte, 16> buf{};
+    std::memset(buf.data(), 0xAB, buf.size());
+
+    std::array<const FrozenView*, 4> views{};
+    std::array<uint32_t, 4> slots{};
+    uint64_t last_epoch = 0;
+    for (int i = 0; i < 4; ++i) {
+        views[i] = frozen.seal_and_publish(buf, 1, TierTag::TelemetryFrame,
+                                           FrozenLifetime::PipelineScoped);
+        ASSERT_NE(views[i], nullptr);
+        slots[i] = views[i]->slot_index;
+        EXPECT_GT(views[i]->epoch, last_epoch);
+        last_epoch = views[i]->epoch;
+        EXPECT_TRUE(views[i]->read_only_locked);
+        EXPECT_EQ(views[i]->size_bytes, buf.size());
+        EXPECT_GE(views[i]->capacity_bytes, buf.size());
+        EXPECT_EQ(views[i]->mission_id, 1u);
+        EXPECT_TRUE(views[i]->tag == TierTag::TelemetryFrame);
+        EXPECT_TRUE(views[i]->lifetime == FrozenLifetime::PipelineScoped);
+        EXPECT_NE(frozen.active_mask() & (1ULL << slots[i]), 0ULL);
+        EXPECT_TRUE(frozen.is_slot_allocated(slots[i]));
+    }
+    EXPECT_EQ(frozen.free_slots(), 0u);
+    EXPECT_EQ(frozen.active_mask(), 0xFu);
+
+    EXPECT_EQ(frozen.seal_and_publish(buf, 1, TierTag::TelemetryFrame,
+                                     FrozenLifetime::PipelineScoped),
+              nullptr);
+    EXPECT_EQ(frozen.free_slots(), 0u);
+
+    EXPECT_EQ(frozen.mark_mission_done(999), 0u);
+    EXPECT_EQ(frozen.active_mask(), 0xFu);
+    EXPECT_FALSE(frozen.unpin(slots[0]));
+    EXPECT_EQ(frozen.reclaim_completed(), 0u);
+
+    {
+        auto g1 = frozen.acquire_view(slots[0]);
+        ASSERT_TRUE(static_cast<bool>(g1));
+        EXPECT_EQ(g1.view()->as_span<uint8_t>().size(), 16u);
+        EXPECT_EQ(static_cast<unsigned>(g1.view()->as_span<uint8_t>()[0]), 0xABu);
+
+        FrozenArena<4>::ReadGuard def;
+        EXPECT_FALSE(static_cast<bool>(def));
+        EXPECT_EQ(def.view(), nullptr);
+        def.release();
+
+        FrozenArena<4>::ReadGuard g2(std::move(g1));
+        EXPECT_TRUE(static_cast<bool>(g2));
+        EXPECT_FALSE(static_cast<bool>(g1));
+
+        FrozenArena<4>::ReadGuard g3;
+        g3 = std::move(g2);
+        EXPECT_TRUE(static_cast<bool>(g3));
+        EXPECT_FALSE(static_cast<bool>(g2));
+
+        auto& self_ref = g3;
+        g3 = std::move(self_ref);
+        EXPECT_TRUE(static_cast<bool>(g3));
+
+        auto gb = frozen.acquire_view(slots[1]);
+        ASSERT_TRUE(static_cast<bool>(gb));
+        g3 = std::move(gb);
+        EXPECT_EQ(g3.view(), views[1]);
+        EXPECT_FALSE(static_cast<bool>(gb));
+
+        g3.release();
+        EXPECT_FALSE(static_cast<bool>(g3));
+        g3.release();
+
+        auto after = frozen.acquire_view(slots[1]);
+        EXPECT_TRUE(static_cast<bool>(after));
+        after.release();
+    }
+
+    EXPECT_EQ(frozen.mark_mission_done(1), 4u);
+    EXPECT_EQ(frozen.active_mask(), 0u);
+    for (uint32_t s : slots) {
+        EXPECT_FALSE(static_cast<bool>(frozen.acquire_view(s)));
+    }
+    EXPECT_EQ(frozen.mark_mission_done(1), 4u);
+
+    EXPECT_EQ(frozen.reclaim_completed(), 4u);
+    EXPECT_EQ(frozen.free_slots(), 4u);
+    EXPECT_EQ(frozen.active_mask(), 0u);
+    for (uint32_t s : slots) {
+        EXPECT_FALSE(frozen.is_slot_allocated(s));
+    }
+    EXPECT_EQ(frozen.reclaim_completed(), 0u);
+    EXPECT_EQ(frozen.mark_mission_done(1), 0u);
+    EXPECT_FALSE(frozen.unpin(slots[0]));
+
+    const FrozenView* reused = frozen.seal_and_publish(
+        buf, 2, TierTag::StaticAsset, FrozenLifetime::PipelineScoped);
+    ASSERT_NE(reused, nullptr);
+    EXPECT_EQ(frozen.free_slots(), 3u);
+    EXPECT_TRUE(frozen.is_slot_allocated(reused->slot_index));
+}
+
+// ---------------------------------------------------------------------------
+// 11. FrozenArena ResidentPinned Unpin, Reader Blocking & EpochGuard
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, FrozenArenaResidentPinnedUnpinAndEpochGuard) {
+    FrozenArena<4> frozen;
+    std::array<std::byte, 128> buf{};
+    const uint32_t free_before = frozen.free_slots();
+
+    const FrozenView* pinned = frozen.seal_and_publish(
+        buf, 55, TierTag::StaticAsset, FrozenLifetime::ResidentPinned);
+    ASSERT_NE(pinned, nullptr);
+    const uint32_t pinned_slot = pinned->slot_index;
+
+    EXPECT_EQ(frozen.mark_mission_done(55), 0u);
+    EXPECT_TRUE(frozen.is_slot_allocated(pinned_slot));
+    EXPECT_NE(frozen.active_mask() & (1ULL << pinned_slot), 0ULL);
+    EXPECT_FALSE(frozen.unpin(4));
+    EXPECT_FALSE(frozen.unpin(UINT32_MAX));
+
+    {
+        auto g = frozen.acquire_view(pinned_slot);
+        EXPECT_TRUE(static_cast<bool>(g));
+        g.release();
+    }
+
+    uint32_t pipeline_slot = UINT32_MAX;
+    uint32_t pinned_slot2 = UINT32_MAX;
+    {
+        FrozenEpochGuard<4> epoch(frozen, 56);
+        const FrozenView* vp = frozen.seal_and_publish(
+            buf, 56, TierTag::TelemetryFrame, FrozenLifetime::PipelineScoped);
+        const FrozenView* vr = frozen.seal_and_publish(
+            buf, 56, TierTag::StaticAsset, FrozenLifetime::ResidentPinned);
+        ASSERT_NE(vp, nullptr);
+        ASSERT_NE(vr, nullptr);
+        pipeline_slot = vp->slot_index;
+        pinned_slot2 = vr->slot_index;
+        EXPECT_FALSE(frozen.unpin(pipeline_slot));
+    }
+
+    EXPECT_FALSE(frozen.is_slot_allocated(pipeline_slot));
+    EXPECT_TRUE(frozen.is_slot_allocated(pinned_slot));
+    EXPECT_TRUE(frozen.is_slot_allocated(pinned_slot2));
+    EXPECT_EQ(frozen.free_slots(), 2u);
+    EXPECT_EQ(frozen.active_mask(),
+              (1ULL << pinned_slot) | (1ULL << pinned_slot2));
+    EXPECT_FALSE(frozen.unpin(pipeline_slot));
+
+    auto blocker = frozen.acquire_view(pinned_slot);
+    ASSERT_TRUE(static_cast<bool>(blocker));
+    EXPECT_TRUE(frozen.unpin(pinned_slot));
+    EXPECT_EQ(frozen.active_mask() & (1ULL << pinned_slot), 0ULL);
+    EXPECT_EQ(frozen.reclaim_completed(), 0u);
+    EXPECT_TRUE(frozen.is_slot_allocated(pinned_slot));
+    blocker.release();
+    EXPECT_EQ(frozen.reclaim_completed(), 1u);
+    EXPECT_FALSE(frozen.is_slot_allocated(pinned_slot));
+    EXPECT_EQ(frozen.free_slots(), 3u);
+
+    EXPECT_TRUE(frozen.unpin(pinned_slot2));
+    EXPECT_TRUE(frozen.unpin(pinned_slot2));
+    EXPECT_EQ(frozen.active_mask(), 0u);
+    EXPECT_EQ(frozen.reclaim_completed(), 1u);
+    EXPECT_FALSE(frozen.is_slot_allocated(pinned_slot2));
+    EXPECT_EQ(frozen.free_slots(), free_before);
+    EXPECT_FALSE(frozen.unpin(pinned_slot2));
+    EXPECT_EQ(frozen.reclaim_completed(), 0u);
+}
+
+// ---------------------------------------------------------------------------
+// 12. FrozenArena Destructor Releases Live Slots
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, FrozenArenaDestructorReleasesLiveSlots) {
+    {
+        FrozenArena<2> frozen;
+        std::array<std::byte, 4096> buf{};
+        ASSERT_NE(frozen.seal_and_publish(buf, 1, TierTag::StaticAsset,
+                                          FrozenLifetime::PipelineScoped),
+                  nullptr);
+        ASSERT_NE(frozen.seal_and_publish(buf, 2, TierTag::StaticAsset,
+                                          FrozenLifetime::ResidentPinned),
+                  nullptr);
+        EXPECT_EQ(frozen.free_slots(), 0u);
+    }
+    SUCCEED();
+}
+
+// ---------------------------------------------------------------------------
+// 13. PagedBumpArena Thresholds, Invalid Args & Alignment Padding
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, PagedBumpArenaThresholdsAndInvalidArguments) {
+    using Arena = PagedBumpArena<1024, 4, 50, 64>;
+    Arena arena;
+    const TierBlockMeta meta{TierTag::StaticAsset, 1, 0};
+
+    EXPECT_EQ(Arena::total_capacity(), 4096u);
+    EXPECT_EQ(arena.total_capacity(), 4096u);
+    EXPECT_EQ(arena.used_bytes(), 0u);
+    EXPECT_EQ(arena.sent_count(), 0u);
+    EXPECT_EQ(arena.persisted_count(), 0u);
+    EXPECT_EQ(arena.dropped_count(), 0u);
+    EXPECT_FALSE(arena.shield_active());
+    EXPECT_EQ(arena.shield().used_bytes(), 0u);
+
+    auto invalid = arena.allocate(meta, 0);
+    EXPECT_FALSE(invalid.accepted());
+    EXPECT_EQ(invalid.ptr, nullptr);
+    EXPECT_EQ(invalid.chunk_index, UINT32_MAX);
+    EXPECT_FALSE(invalid.from_shield);
+
+    EXPECT_FALSE(arena.allocate(meta, 64, 0).accepted());
+    EXPECT_FALSE(arena.allocate(meta, 64, 3).accepted());
+    EXPECT_FALSE(arena.allocate(TierBlockMeta{TierTag::HotScratch, 1, 1'000'000}, 64).accepted());
+    EXPECT_FALSE(arena.allocate(TierBlockMeta{TierTag::ComputeIntermediate, 1, 499}, 64).accepted());
+    EXPECT_FALSE(arena.allocate(TierBlockMeta{TierTag::TelemetryFrame, 1, 249}, 64).accepted());
+    EXPECT_EQ(arena.dropped_count(), 6u);
+    EXPECT_EQ(arena.persisted_count(), 0u);
+    EXPECT_EQ(arena.used_bytes(), 0u);
+
+    EXPECT_TRUE(arena.allocate(TierBlockMeta{TierTag::ComputeIntermediate, 1, 500}, 64).accepted());
+    EXPECT_TRUE(arena.allocate(TierBlockMeta{TierTag::TelemetryFrame, 2, 250}, 64).accepted());
+    EXPECT_TRUE(arena.allocate(TierBlockMeta{TierTag::StaticAsset, 3, 0}, 64).accepted());
+    EXPECT_EQ(arena.persisted_count(), 3u);
+    EXPECT_EQ(arena.sent_count(), 9u);
+    EXPECT_EQ(arena.persisted_count() + arena.dropped_count(), arena.sent_count());
+
+    arena.reset_all();
+    EXPECT_EQ(arena.used_bytes(), 0u);
+    EXPECT_FALSE(arena.shield_active());
+
+    const TierBlockMeta pad{TierTag::StaticAsset, 42, 0};
+    auto p1 = arena.allocate(pad, 1, 64);
+    ASSERT_TRUE(p1.accepted());
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(p1.ptr) % 64u, 0u);
+    EXPECT_EQ(arena.used_bytes(), 1u);
+
+    auto p2 = arena.allocate(pad, 1, 64);
+    ASSERT_TRUE(p2.accepted());
+    EXPECT_EQ(p2.chunk_index, p1.chunk_index);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(p2.ptr) % 64u, 0u);
+    EXPECT_EQ(p2.ptr - p1.ptr, 64);
+    EXPECT_EQ(arena.used_bytes(), 65u);
+
+    auto p3 = arena.allocate(pad, 1, 32);
+    ASSERT_TRUE(p3.accepted());
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(p3.ptr) % 32u, 0u);
+    EXPECT_EQ(arena.used_bytes(), 97u);
+}
+
+// ---------------------------------------------------------------------------
+// 14. PagedBumpArena Chunk Growth, Counters & Idempotent Reclaim
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, PagedBumpArenaChunkGrowthCountersAndIdempotentReclaim) {
+    using Arena = PagedBumpArena<1024, 4, 50, 64>;
+    Arena arena;
+    const TierBlockMeta m{TierTag::TelemetryFrame, 101, 500};
+
+    auto a = arena.allocate(m, 512);
+    auto b = arena.allocate(m, 512);
+    ASSERT_TRUE(a.accepted());
+    ASSERT_TRUE(b.accepted());
+    EXPECT_EQ(a.chunk_index, b.chunk_index);
+    EXPECT_EQ(arena.used_bytes(), 1024u);
+
+    auto c = arena.allocate(m, 512);
+    ASSERT_TRUE(c.accepted());
+    EXPECT_NE(c.chunk_index, a.chunk_index);
+    EXPECT_EQ(arena.used_bytes(), 1536u);
+
+    EXPECT_EQ(arena.reclaim_mission(999), 0u);
+    EXPECT_EQ(arena.used_bytes(), 1536u);
+
+    EXPECT_EQ(arena.reclaim_mission(101), 2u);
+    EXPECT_EQ(arena.used_bytes(), 0u);
+    EXPECT_EQ(arena.reclaim_mission(101), 0u);
+    EXPECT_EQ(arena.sent_count(), 3u);
+    EXPECT_EQ(arena.persisted_count(), 3u);
+    EXPECT_EQ(arena.dropped_count(), 0u);
+    EXPECT_EQ(arena.persisted_count() + arena.dropped_count(), arena.sent_count());
+
+    auto z = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 0, 0}, 64);
+    ASSERT_TRUE(z.accepted());
+    EXPECT_EQ(arena.used_bytes(), 64u);
+    EXPECT_EQ(arena.reclaim_mission(0), 1u);
+    EXPECT_EQ(arena.used_bytes(), 0u);
+
+    ASSERT_TRUE(arena.allocate(m, 128).accepted());
+    arena.reset_all();
+    EXPECT_EQ(arena.used_bytes(), 0u);
+    EXPECT_FALSE(arena.shield_active());
+    EXPECT_EQ(arena.shield().used_bytes(), 0u);
+
+    auto again = arena.allocate(m, 128);
+    ASSERT_TRUE(again.accepted());
+    EXPECT_EQ(arena.used_bytes(), 128u);
+}
+
+// ---------------------------------------------------------------------------
+// 15. PagedBumpArena HWM Activation, Shield Reset & Routing Transitions
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, PagedBumpArenaHighWatermarkActivationAndShieldReset) {
+    using Arena = PagedBumpArena<1024, 2, 50, 64>;
+    Arena arena;
+    const void* shield_ptr = static_cast<const void*>(&arena.shield());
+    EXPECT_NE(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+
+    const TierBlockMeta m{TierTag::StaticAsset, 1, 0};
+    auto r1 = arena.allocate(m, 1024);
+    ASSERT_TRUE(r1.accepted());
+    EXPECT_FALSE(r1.from_shield);
+    EXPECT_EQ(r1.chunk_index, 0u);
+    EXPECT_FALSE(arena.shield_active());
+
+    auto r2 = arena.allocate(m, 1024);
+    ASSERT_TRUE(r2.accepted());
+    EXPECT_FALSE(r2.from_shield);
+    EXPECT_EQ(r2.chunk_index, 1u);
+    EXPECT_TRUE(arena.shield_active());
+    EXPECT_EQ(arena.shield().used_bytes(), 0u);
+    EXPECT_EQ(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+
+    EXPECT_EQ(arena.reclaim_mission(1), 2u);
+    EXPECT_EQ(arena.used_bytes(), 0u);
+    EXPECT_FALSE(arena.shield_active());
+    EXPECT_NE(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+
+    const TierBlockMeta m5{TierTag::TelemetryFrame, 5, 500};
+    for (int i = 0; i < 4; ++i) {
+        auto r = arena.allocate(m5, 512);
+        ASSERT_TRUE(r.accepted());
+        EXPECT_FALSE(r.from_shield);
+    }
+    EXPECT_EQ(arena.used_bytes(), 2048u);
+    EXPECT_FALSE(arena.shield_active());
+
+    auto r5 = arena.allocate(m5, 512);
+    ASSERT_TRUE(r5.accepted());
+    EXPECT_TRUE(r5.from_shield);
+    EXPECT_EQ(r5.chunk_index, UINT32_MAX);
+    EXPECT_TRUE(arena.shield_active());
+    EXPECT_EQ(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+    EXPECT_EQ(arena.shield().used_bytes(), 512u);
+
+    auto r6 = arena.allocate(m5, 1024);
+    EXPECT_FALSE(r6.accepted());
+    EXPECT_EQ(arena.shield().used_bytes(), 512u);
+    EXPECT_EQ(arena.dropped_count(), 1u);
+    EXPECT_EQ(arena.persisted_count() + arena.dropped_count(), arena.sent_count());
+
+    EXPECT_EQ(arena.reclaim_mission(5), 2u);
+    EXPECT_EQ(arena.used_bytes(), 0u);
+    EXPECT_TRUE(arena.shield_active());
+    EXPECT_EQ(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+    EXPECT_EQ(arena.shield().used_bytes(), 512u);
+
+    arena.reset_all();
+    EXPECT_FALSE(arena.shield_active());
+    EXPECT_EQ(arena.shield().used_bytes(), 0u);
+    EXPECT_NE(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+}
+
+// ---------------------------------------------------------------------------
+// 16. PagedBumpArena Reclaim Reset Guard While Main Remains Above HWM
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, PagedBumpArenaReclaimKeepsShieldWhenMainStillAboveHwm) {
+    using Arena = PagedBumpArena<1024, 8, 50, 64>;
+    Arena arena;
+    const void* shield_ptr = static_cast<const void*>(&arena.shield());
+
+    auto small = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 1, 0}, 100);
+    ASSERT_TRUE(small.accepted());
+    for (uint32_t mission = 2; mission <= 8; ++mission) {
+        auto r = arena.allocate(TierBlockMeta{TierTag::StaticAsset, mission, 0}, 1024);
+        ASSERT_TRUE(r.accepted());
+    }
+    EXPECT_EQ(arena.used_bytes(), 100u + 7u * 1024u);
+    EXPECT_TRUE(arena.shield_active());
+    EXPECT_EQ(arena.shield().used_bytes(), 0u);
+
+    EXPECT_EQ(arena.reclaim_mission(1), 1u);
+    EXPECT_EQ(arena.used_bytes(), 7u * 1024u);
+    EXPECT_TRUE(cpn_guard::can_cold_to_shield(arena.used_bytes(), Arena::total_capacity()));
+    EXPECT_TRUE(arena.shield_active());
+    EXPECT_EQ(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+
+    arena.reset_all();
+    EXPECT_FALSE(arena.shield_active());
+    EXPECT_NE(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+}
+
+// ---------------------------------------------------------------------------
+// 17. PagedBumpArena Full Main Fallback & Both-Exhausted Eviction
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, PagedBumpArenaFullMainFallbackAndBothExhaustedEviction) {
+    using Arena = PagedBumpArena<1024, 4, 50, 64>;
+    Arena arena;
+    const void* shield_ptr = static_cast<const void*>(&arena.shield());
+
+    for (uint32_t mission = 1; mission <= 4; ++mission) {
+        auto r = arena.allocate(TierBlockMeta{TierTag::StaticAsset, mission, 0}, 1);
+        ASSERT_TRUE(r.accepted());
+        EXPECT_FALSE(r.from_shield);
+    }
+    EXPECT_EQ(arena.used_bytes(), 4u);
+    EXPECT_FALSE(arena.shield_active());
+    EXPECT_FALSE(cpn_guard::can_cold_to_shield(arena.used_bytes(), Arena::total_capacity()));
+
+    auto s1 = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 5, 0}, 1);
+    ASSERT_TRUE(s1.accepted());
+    EXPECT_TRUE(s1.from_shield);
+    EXPECT_EQ(s1.chunk_index, UINT32_MAX);
+    EXPECT_TRUE(arena.shield_active());
+    EXPECT_EQ(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+    EXPECT_EQ(arena.shield().used_bytes(), 1u);
+
+    auto s2 = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 5, 0}, 1024);
+    ASSERT_TRUE(s2.accepted());
+    EXPECT_TRUE(s2.from_shield);
+    EXPECT_EQ(arena.shield().used_bytes(), 1088u);
+
+    auto dropped1 = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 6, 0}, 1024);
+    EXPECT_FALSE(dropped1.accepted());
+    EXPECT_EQ(dropped1.chunk_index, UINT32_MAX);
+
+    auto dropped2 = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 6, 0}, 2048);
+    EXPECT_FALSE(dropped2.accepted());
+    EXPECT_EQ(arena.shield().used_bytes(), 1088u);
+    EXPECT_EQ(arena.dropped_count(), 2u);
+    EXPECT_EQ(arena.persisted_count(), 6u);
+    EXPECT_EQ(arena.persisted_count() + arena.dropped_count(), arena.sent_count());
+
+    EXPECT_EQ(arena.reclaim_mission(1), 1u);
+    EXPECT_EQ(arena.used_bytes(), 3u);
+    EXPECT_TRUE(arena.shield_active());
+    EXPECT_EQ(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+
+    auto reused = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 7, 0}, 16);
+    ASSERT_TRUE(reused.accepted());
+    EXPECT_FALSE(reused.from_shield);
+    EXPECT_EQ(reused.chunk_index, 0u);
+    EXPECT_EQ(arena.used_bytes(), 19u);
+
+    arena.reset_all();
+    EXPECT_FALSE(arena.shield_active());
+    EXPECT_EQ(arena.used_bytes(), 0u);
+    EXPECT_EQ(arena.shield().used_bytes(), 0u);
+    EXPECT_NE(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+}
+
+// ---------------------------------------------------------------------------
+// 18. PagedBumpArena Oversized-Chunk Spill & Active-Shield Drop Path
+// ---------------------------------------------------------------------------
+TEST(TieredMemory, PagedBumpArenaOversizedChunkSpillsToShield) {
+    using Arena = PagedBumpArena<1024, 4, 50, 64>;
+    Arena arena;
+    const void* shield_ptr = static_cast<const void*>(&arena.shield());
+
+    auto spilled = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 9, 0}, 2048);
+    ASSERT_TRUE(spilled.accepted());
+    EXPECT_TRUE(spilled.from_shield);
+    EXPECT_EQ(spilled.chunk_index, UINT32_MAX);
+    EXPECT_TRUE(arena.shield_active());
+    EXPECT_EQ(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+    EXPECT_EQ(arena.shield().used_bytes(), 2048u);
+    EXPECT_EQ(arena.used_bytes(), 0u);
+
+    auto normal = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 9, 0}, 64);
+    ASSERT_TRUE(normal.accepted());
+    EXPECT_FALSE(normal.from_shield);
+    EXPECT_EQ(normal.chunk_index, 0u);
+    EXPECT_EQ(arena.used_bytes(), 64u);
+
+    auto too_big = arena.allocate(TierBlockMeta{TierTag::StaticAsset, 10, 0}, 4096);
+    EXPECT_FALSE(too_big.accepted());
+    EXPECT_EQ(too_big.chunk_index, UINT32_MAX);
+    EXPECT_EQ(arena.dropped_count(), 1u);
+    EXPECT_EQ(arena.persisted_count(), 2u);
+    EXPECT_EQ(arena.persisted_count() + arena.dropped_count(), arena.sent_count());
 }

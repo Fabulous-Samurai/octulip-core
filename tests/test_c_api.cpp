@@ -19,6 +19,7 @@
 #include <atomic>
 #include <bit>
 #include <cstdint>
+#include <thread>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -171,6 +172,387 @@ TEST(CApi, CoreEnginePoolQuarantineAndHeal) {
     EXPECT_TRUE(octulip_core_engine_heal_pool(engine, 3));
     EXPECT_FALSE(octulip_core_engine_is_pool_quarantined(engine, 3));
     EXPECT_FALSE(octulip_core_engine_heal_pool(engine, 3));
+
+    octulip_core_engine_destroy(engine);
+}
+
+// ============================================================================
+// C-API edge-case coverage: null guards, invalid arguments, count == 0,
+// out-of-range pool ids, invalid license paths, lifecycle boundaries.
+// ============================================================================
+namespace {
+std::atomic<uint32_t> g_dispatch_guard_calls{0};
+std::atomic<uint32_t> g_runtime_task_count{0};
+
+void dispatch_guard_system(void*, uint32_t, uint32_t) {
+    g_dispatch_guard_calls.fetch_add(1, std::memory_order_relaxed);
+}
+
+void runtime_test_task(void*, uint32_t) {
+    g_runtime_task_count.fetch_add(1, std::memory_order_relaxed);
+}
+} // namespace
+
+TEST(CApi, LicenseInvalidPathsAndTier) {
+    EXPECT_FALSE(octulip_verify_license(nullptr));
+    EXPECT_FALSE(octulip_verify_license(""));
+    EXPECT_FALSE(octulip_verify_license("SHORT"));
+    EXPECT_FALSE(octulip_verify_license("XXXX-IND-1234567890123456"));
+    EXPECT_FALSE(octulip_verify_license("OCTU-FOO-1234567890123456"));
+    EXPECT_FALSE(octulip_verify_license("OCTU-IND-1234567890123"));
+    EXPECT_FALSE(octulip_verify_license("OCTU-IND-1234567890123!"));
+
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+    EXPECT_EQ(octulip_get_license_tier(), OCTULIP_TIER_TEAM);
+
+    // Invalid attempts after a successful verification must not change tier.
+    EXPECT_FALSE(octulip_verify_license(nullptr));
+    EXPECT_FALSE(octulip_verify_license("OCTU-IND-1234567890123!"));
+    EXPECT_EQ(octulip_get_license_tier(), OCTULIP_TIER_TEAM);
+}
+
+TEST(CApi, HandlePacketAndSqlEdgeCases) {
+    octulip_destroy(nullptr);
+
+    OctulipPacket pkt{};
+    pkt.id = 1;
+    OctulipPacket out{};
+
+    EXPECT_FALSE(octulip_push_packet(nullptr, &pkt));
+    EXPECT_FALSE(octulip_push_packet(nullptr, nullptr));
+    EXPECT_FALSE(octulip_pop_packet(nullptr, &out));
+    EXPECT_FALSE(octulip_pop_packet(nullptr, nullptr));
+    EXPECT_EQ(octulip_get_processed_count(nullptr), 0u);
+    EXPECT_EQ(octulip_execute_sql(nullptr, "SELECT 1", nullptr), -1);
+    EXPECT_EQ(octulip_execute_sql(nullptr, nullptr, nullptr), -1);
+
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+    OctulipHandle handle = octulip_create();
+    ASSERT_NE(handle, nullptr);
+
+    EXPECT_FALSE(octulip_push_packet(handle, nullptr));
+    EXPECT_FALSE(octulip_pop_packet(handle, nullptr));
+    EXPECT_FALSE(octulip_pop_packet(handle, &out)); // empty ring
+    EXPECT_EQ(octulip_execute_sql(handle, nullptr, nullptr), -1);
+
+    // Stale (id < expected) and out-of-window packets are rejected.
+    OctulipPacket stale{};
+    stale.id = 0;
+    EXPECT_FALSE(octulip_push_packet(handle, &stale));
+    OctulipPacket out_of_window{};
+    out_of_window.id = 1000;
+    EXPECT_FALSE(octulip_push_packet(handle, &out_of_window));
+    EXPECT_EQ(octulip_get_processed_count(handle), 0u);
+
+    // Non-analytical SQL routes to SQLite WAL; null out pointer is allowed.
+    int32_t routed = -1;
+    EXPECT_EQ(octulip_execute_sql(handle, "INSERT INTO state VALUES (1)", &routed), 1);
+    EXPECT_EQ(routed, 0);
+    EXPECT_EQ(octulip_execute_sql(handle, "SELECT * FROM state", nullptr), 1);
+
+    octulip_destroy(handle);
+}
+
+TEST(CApi, RuntimeConfigAndLifecycleGuards) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+
+    octulip_runtime_destroy(nullptr);
+    octulip_runtime_start(nullptr);
+    octulip_runtime_stop(nullptr);
+    EXPECT_EQ(octulip_runtime_wait_idle(nullptr, 0), -1);
+    octulip_runtime_submit(nullptr, runtime_test_task, nullptr, 0);
+
+    EXPECT_EQ(octulip_runtime_create_ex(nullptr), nullptr);
+    EXPECT_EQ(octulip_runtime_create(0, false), nullptr);
+    EXPECT_EQ(octulip_runtime_create(65, false), nullptr);
+
+    OctulipRuntimeConfig bad{};
+    EXPECT_EQ(octulip_runtime_create_ex(&bad), nullptr); // num_workers == 0
+    bad.num_workers = 65;
+    EXPECT_EQ(octulip_runtime_create_ex(&bad), nullptr);
+
+    // CUSTOM with null core_map and Hot idle policy falls back to empty map.
+    bad.num_workers = 1;
+    bad.cpu_policy = OCTULIP_CPU_CUSTOM;
+    bad.core_map = nullptr;
+    bad.idle_policy = 0;
+    bad.inbox_capacity = 0;
+    OctulipRuntimeHandle hot = octulip_runtime_create_ex(&bad);
+    ASSERT_NE(hot, nullptr);
+    uint32_t empty_map[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+    EXPECT_EQ(octulip_runtime_get_core_map(hot, empty_map, 2), 0u);
+    octulip_runtime_destroy(hot);
+
+    OctulipRuntimeConfig custom{};
+    custom.num_workers = 3;
+    custom.cpu_policy = OCTULIP_CPU_CUSTOM;
+    const uint32_t cores[3] = {3, 1, 2};
+    custom.core_map = cores;
+    custom.pin_cores = 0;
+    custom.boost_priority = 0;
+    custom.idle_policy = 1;
+    custom.inbox_capacity = 64;
+    OctulipRuntimeHandle rt = octulip_runtime_create_ex(&custom);
+    ASSERT_NE(rt, nullptr);
+
+    uint32_t map_out[8]{};
+    EXPECT_EQ(octulip_runtime_get_core_map(rt, map_out, 8), 3u);
+    EXPECT_EQ(map_out[0], 3u);
+    EXPECT_EQ(map_out[1], 1u);
+    EXPECT_EQ(map_out[2], 2u);
+    EXPECT_EQ(octulip_runtime_get_core_map(rt, nullptr, 8), 0u);
+    EXPECT_EQ(octulip_runtime_get_core_map(nullptr, map_out, 8), 0u);
+    EXPECT_EQ(octulip_runtime_get_core_map(rt, map_out, 0), 0u);
+
+    uint32_t partial[2]{};
+    EXPECT_EQ(octulip_runtime_get_core_map(rt, partial, 2), 2u);
+    EXPECT_EQ(partial[0], 3u);
+    EXPECT_EQ(partial[1], 1u);
+
+    OctulipRuntimeStats stats{};
+    octulip_runtime_get_stats(nullptr, &stats);
+    octulip_runtime_get_stats(rt, nullptr);
+    octulip_runtime_get_stats(rt, &stats);
+    EXPECT_EQ(stats.active_workers, 3u);
+    EXPECT_EQ(stats.total_tasks_executed, 0u);
+
+    // Queues are empty before start; stop-before-start is a safe no-op.
+    EXPECT_EQ(octulip_runtime_wait_idle(rt, 0), 1);
+    octulip_runtime_stop(rt);
+    octulip_runtime_start(rt);
+    octulip_runtime_submit(rt, nullptr, nullptr, 0); // null func ignored
+
+    g_runtime_task_count.store(0);
+    octulip_runtime_submit(rt, runtime_test_task, nullptr, 0);
+    EXPECT_EQ(octulip_runtime_wait_idle(rt, 2000000000ull), 1);
+    for (int i = 0; i < 100000 && g_runtime_task_count.load() == 0; ++i) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(g_runtime_task_count.load(), 1u);
+
+    octulip_runtime_stop(rt);
+    octulip_runtime_destroy(rt);
+}
+
+TEST(CApi, EngineFeedGuardsAndLifecycle) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+
+    EXPECT_FALSE(octulip_engine_init(nullptr));
+    octulip_engine_destroy(nullptr);
+    EXPECT_EQ(octulip_engine_acquire_feed(nullptr, 0), nullptr);
+    octulip_engine_commit_feed(nullptr, 0, 0);
+
+    OctulipEngineHandle eng = octulip_engine_create();
+    ASSERT_NE(eng, nullptr);
+    EXPECT_TRUE(octulip_engine_init(eng));
+    void* feed = octulip_engine_acquire_feed(eng, 0);
+    ASSERT_NE(feed, nullptr);
+    octulip_engine_commit_feed(eng, 0, 8);
+    octulip_engine_commit_feed(eng, 255, 8); // out-of-range pool is a no-op
+    octulip_engine_destroy(eng);
+}
+
+TEST(CApi, EcsGuardsAndInvalidArguments) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+
+    EXPECT_EQ(octulip_ecs_create_registry(nullptr), nullptr);
+    octulip_ecs_destroy_registry(nullptr);
+    EXPECT_EQ(octulip_ecs_create_entity(nullptr, 0), 0u);
+    const float pos[3] = {1.0f, 2.0f, 3.0f};
+    EXPECT_FALSE(octulip_ecs_set_component(nullptr, 0, pos, sizeof(pos)));
+
+    OctulipEngineHandle eng = octulip_engine_create();
+    ASSERT_NE(eng, nullptr);
+    ASSERT_TRUE(octulip_engine_init(eng));
+    OctulipEcsHandle ecs = octulip_ecs_create_registry(eng);
+    ASSERT_NE(ecs, nullptr);
+
+    EXPECT_FALSE(octulip_ecs_set_component(ecs, 0, pos, sizeof(pos))); // null entity
+    const uint64_t huge_idx_entity = (1ull << 32) | 5000ull; // generation 1, pool 0, index 5000
+    EXPECT_FALSE(octulip_ecs_set_component(ecs, huge_idx_entity, pos, sizeof(pos)));
+
+    const uint64_t id = octulip_ecs_create_entity(ecs, 0);
+    ASSERT_NE(id, 0u);
+    EXPECT_FALSE(octulip_ecs_set_component(ecs, id, nullptr, sizeof(pos)));
+    EXPECT_FALSE(octulip_ecs_set_component(ecs, id, pos, 0));
+    EXPECT_TRUE(octulip_ecs_set_component(ecs, id, pos, sizeof(pos)));
+
+    OctulipRuntimeHandle rt = octulip_runtime_create(2, false);
+    ASSERT_NE(rt, nullptr);
+
+    g_dispatch_guard_calls.store(0);
+    octulip_ecs_dispatch_system(nullptr, ecs, 0, sizeof(pos), dispatch_guard_system);
+    octulip_ecs_dispatch_system(rt, nullptr, 0, sizeof(pos), dispatch_guard_system);
+    octulip_ecs_dispatch_system(rt, ecs, 0, sizeof(pos), nullptr);
+    octulip_ecs_dispatch_system(rt, ecs, 255, sizeof(pos), dispatch_guard_system); // invalid pool
+    octulip_ecs_dispatch_system(rt, ecs, 1, 0, dispatch_guard_system); // empty pool arena
+    octulip_ecs_dispatch_system(rt, ecs, 0, 8, dispatch_guard_system); // size mismatch
+    EXPECT_EQ(g_dispatch_guard_calls.load(), 0u);
+
+    octulip_runtime_destroy(rt);
+    octulip_ecs_destroy_registry(ecs);
+    octulip_engine_destroy(eng);
+}
+
+TEST(CApi, CoreStatsGuardsAndPartialFill) {
+    OctulipCoreStats stats{};
+    stats.total_processed_packets = 123;
+    octulip_get_core_stats(nullptr, nullptr, nullptr); // no crash
+    octulip_get_core_stats(nullptr, nullptr, &stats);
+    EXPECT_EQ(stats.total_processed_packets, 0u);
+    EXPECT_EQ(stats.total_tasks_executed, 0u);
+    EXPECT_EQ(stats.total_tasks_stolen, 0u);
+    EXPECT_EQ(stats.active_workers, 0u);
+    EXPECT_EQ(stats.tma_bank_capacity, 0u);
+    EXPECT_EQ(stats.sentinel_isolations, 0u);
+
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+    OctulipHandle handle = octulip_create();
+    ASSERT_NE(handle, nullptr);
+
+    for (uint32_t id = 1; id <= 2; ++id) {
+        OctulipPacket p{};
+        p.id = id;
+        ASSERT_TRUE(octulip_push_packet(handle, &p));
+    }
+    OctulipPacket out{};
+    ASSERT_TRUE(octulip_pop_packet(handle, &out));
+    ASSERT_TRUE(octulip_pop_packet(handle, &out));
+
+    octulip_get_core_stats(handle, nullptr, &stats);
+    EXPECT_EQ(stats.total_processed_packets, 2u);
+    EXPECT_EQ(stats.total_tasks_executed, 0u);
+    EXPECT_EQ(stats.active_workers, 0u);
+
+    OctulipRuntimeHandle rt = octulip_runtime_create(2, false);
+    ASSERT_NE(rt, nullptr);
+    octulip_get_core_stats(nullptr, rt, &stats);
+    EXPECT_EQ(stats.total_processed_packets, 0u);
+    EXPECT_EQ(stats.total_tasks_executed, 0u);
+    EXPECT_EQ(stats.active_workers, 2u);
+    EXPECT_EQ(stats.tma_bank_capacity, 0u);
+    EXPECT_EQ(stats.sentinel_isolations, 0u);
+
+    octulip_get_core_stats(handle, rt, &stats);
+    EXPECT_EQ(stats.total_processed_packets, 2u);
+    EXPECT_EQ(stats.active_workers, 2u);
+
+    octulip_runtime_destroy(rt);
+    octulip_destroy(handle);
+}
+
+TEST(CApi, MathBatchTransformGuards) {
+    OctulipMat4 identity{};
+    for (int i = 0; i < 4; ++i) {
+        identity.m[i * 4 + i] = 1.0f;
+    }
+
+    octulip_math_batch_transform_aos(identity, nullptr, 4); // null data no-op
+    float data[3] = {1.0f, 2.0f, 3.0f};
+    octulip_math_batch_transform_aos(identity, data, 0);    // count == 0 no-op
+    EXPECT_FLOAT_EQ(data[0], 1.0f);
+    EXPECT_FLOAT_EQ(data[1], 2.0f);
+    EXPECT_FLOAT_EQ(data[2], 3.0f);
+
+    octulip_math_batch_transform_aos(identity, data, 1);    // identity transform
+    EXPECT_FLOAT_EQ(data[0], 1.0f);
+    EXPECT_FLOAT_EQ(data[1], 2.0f);
+    EXPECT_FLOAT_EQ(data[2], 3.0f);
+}
+
+TEST(CApi, BloomAndGpuNullGuardsAndLifecycle) {
+    EXPECT_FALSE(octulip_bloom_check(nullptr, 42));
+    octulip_bloom_add(nullptr, 42);
+    octulip_bloom_clear(nullptr);
+    octulip_bloom_destroy(nullptr);
+
+    OctulipBloomHandle bloom = octulip_bloom_create(123);
+    ASSERT_NE(bloom, nullptr);
+    EXPECT_FALSE(octulip_bloom_check(bloom, 42));
+    octulip_bloom_add(bloom, 42);
+    EXPECT_TRUE(octulip_bloom_check(bloom, 42));
+    octulip_bloom_clear(bloom);
+    EXPECT_FALSE(octulip_bloom_check(bloom, 42));
+    octulip_bloom_destroy(bloom);
+
+    octulip_gpu_destroy(nullptr);
+    octulip_gpu_dispatch(nullptr);
+    octulip_gpu_prepare(nullptr, nullptr, nullptr, nullptr, 1);
+    EXPECT_EQ(octulip_gpu_get_block_count(nullptr), 0u);
+
+    OctulipGpuHandle gpu = octulip_gpu_create();
+    ASSERT_NE(gpu, nullptr);
+    EXPECT_EQ(octulip_gpu_get_block_count(gpu), 0u);
+
+    float x[9]{};
+    float y[9]{};
+    float z[9]{};
+    octulip_gpu_prepare(gpu, nullptr, y, z, 9);
+    EXPECT_EQ(octulip_gpu_get_block_count(gpu), 0u);
+    octulip_gpu_prepare(gpu, x, nullptr, z, 9);
+    EXPECT_EQ(octulip_gpu_get_block_count(gpu), 0u);
+    octulip_gpu_prepare(gpu, x, y, nullptr, 9);
+    EXPECT_EQ(octulip_gpu_get_block_count(gpu), 0u);
+    octulip_gpu_prepare(gpu, x, y, z, 0); // count == 0 no-op
+    EXPECT_EQ(octulip_gpu_get_block_count(gpu), 0u);
+
+    octulip_gpu_prepare(gpu, x, y, z, 9);
+    EXPECT_EQ(octulip_gpu_get_block_count(gpu), 2u); // ceil(9 / 8)
+    octulip_gpu_dispatch(gpu);
+    EXPECT_EQ(octulip_gpu_get_block_count(gpu), 2u);
+    octulip_gpu_destroy(gpu);
+}
+
+TEST(CApi, CoreEngineNullGuardsAndSummary) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+
+    octulip_core_engine_destroy(nullptr);
+    octulip_core_engine_submit(nullptr, runtime_test_task, nullptr, 0);
+    EXPECT_EQ(octulip_core_engine_wait_idle(nullptr, 0), -1);
+    octulip_core_engine_record_epoch(nullptr, 1.0f, 0);
+    OctulipTelemetrySummary summary{};
+    EXPECT_FALSE(octulip_core_engine_get_summary(nullptr, 10, &summary));
+    EXPECT_FALSE(octulip_core_engine_get_summary(nullptr, 10, nullptr));
+
+    // Null cfg uses default engine configuration.
+    OctulipCoreEngineHandle default_engine = octulip_core_engine_create(nullptr);
+    ASSERT_NE(default_engine, nullptr);
+    octulip_core_engine_destroy(default_engine);
+
+    OctulipCoreEngineConfig cfg{};
+    cfg.requested_workers = 2;
+    cfg.initial_slab_banks_per_pool = 2;
+    cfg.enable_crash_protection = 0;
+    cfg.enable_rt_guard = 0;
+    cfg.boost_worker_priority = 0;
+    cfg.idle_policy = 1;
+    cfg.duckdb_path = ":memory:";
+    cfg.duckdb_threads = 1;
+
+    OctulipCoreEngineHandle engine = octulip_core_engine_create(&cfg);
+    ASSERT_NE(engine, nullptr);
+
+    EXPECT_FALSE(octulip_core_engine_get_summary(engine, 10, nullptr));
+    EXPECT_EQ(octulip_core_engine_wait_idle(engine, 1000000000ull), 1);
+    octulip_core_engine_submit(engine, nullptr, nullptr, 0); // null func ignored
+
+    EXPECT_FALSE(octulip_core_engine_inspect_pool(engine, 255, true));
+    EXPECT_FALSE(octulip_core_engine_heal_pool(engine, 255));
+    EXPECT_FALSE(octulip_core_engine_is_pool_quarantined(engine, 255));
+    EXPECT_FALSE(octulip_core_engine_inspect_pool(engine, 0, false));
+    EXPECT_FALSE(octulip_core_engine_is_pool_quarantined(engine, 0));
+
+    octulip_core_engine_record_epoch(engine, 12.5f, 0);
+    OctulipTelemetrySummary out{};
+    octulip_core_engine_get_summary(engine, 10, &out);
+    EXPECT_GE(out.avg_p99_us, 0.0);
+    EXPECT_LE(out.avg_p99_us, 1000.0);
+    EXPECT_GE(out.avg_ram_utilization, 0.0);
+    EXPECT_LE(out.avg_ram_utilization, 1.0);
+    EXPECT_TRUE(out.active_chunk_size == 128u || out.active_chunk_size == 256u ||
+                out.active_chunk_size == 512u || out.active_chunk_size == 1024u);
+    EXPECT_TRUE(out.memory_locked == 0 || out.memory_locked == 1);
+    EXPECT_TRUE(out.arena_backed == 0 || out.arena_backed == 1);
 
     octulip_core_engine_destroy(engine);
 }
