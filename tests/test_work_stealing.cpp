@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <stdexcept>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -284,4 +285,200 @@ TEST(WorkStealingValidation, PingPong_NoDuplication) {
 
     // KESIN esitlik: tek fazla execution bile burada patlar.
     EXPECT_EQ(done.load(), static_cast<uint64_t>(ROUNDS));
+}
+
+// ---------------------------------------------------------------------------
+// Branch coverage: BoundedMpmcRing contract + empty/idle runtime paths.
+// ---------------------------------------------------------------------------
+TEST(WorkStealingBranches, RingValidationAndEmptyIdle) {
+    EXPECT_THROW((BoundedMpmcRing<int>{3}), std::invalid_argument);
+    EXPECT_THROW((BoundedMpmcRing<int>{0}), std::invalid_argument);
+
+    BoundedMpmcRing<int> ring(2);
+    EXPECT_TRUE(ring.empty());
+    int out = 0;
+    EXPECT_FALSE(ring.pop(out));
+    EXPECT_TRUE(ring.push(1));
+    EXPECT_TRUE(ring.push(2));
+    EXPECT_FALSE(ring.push(3)); // ring full branch
+    EXPECT_FALSE(ring.empty());
+    EXPECT_TRUE(ring.pop(out));
+    EXPECT_EQ(out, 1);
+    EXPECT_TRUE(ring.pop(out));
+    EXPECT_EQ(out, 2);
+    EXPECT_TRUE(ring.empty());
+
+    // core_map set/clear variants
+    WorkStealingRuntime rt(2);
+    EXPECT_TRUE(rt.core_map().empty());
+    rt.set_core_map(nullptr, 4);
+    EXPECT_TRUE(rt.core_map().empty());
+    const uint32_t map[] = {0, 1};
+    rt.set_core_map(map, 2);
+    ASSERT_EQ(rt.core_map().size(), 2u);
+    EXPECT_EQ(rt.core_map()[0], 0u);
+    rt.set_core_map(map, 0);
+    EXPECT_TRUE(rt.core_map().empty());
+    rt.set_core_map(nullptr, 0);
+    EXPECT_TRUE(rt.core_map().empty());
+
+    // Empty idle runtime: timeout=0 (infinite) and finite timeout both return true.
+    EXPECT_TRUE(rt.wait_idle());
+    EXPECT_TRUE(rt.wait_idle(1'000'000));
+
+    // Empty stop is a no-op; double stop must be safe.
+    rt.stop();
+    rt.stop();
+
+    // Zero-worker runtime: start/stop/wait_idle must not touch workers.
+    WorkStealingRuntime zero(0);
+    zero.start();
+    EXPECT_TRUE(zero.wait_idle(1'000'000));
+    EXPECT_EQ(zero.get_stats().active_workers, 0u);
+    zero.stop();
+    zero.stop();
+}
+
+// ---------------------------------------------------------------------------
+// Branch coverage: submit out-of-range wrap, busy wait_idle timeout, null fn.
+// ---------------------------------------------------------------------------
+TEST(WorkStealingBranches, BusyWaitIdleTimeoutAndNullTask) {
+    // Queued work with no started worker keeps runtime busy forever.
+    WorkStealingRuntime busy(2);
+    OctulipTask queued{};
+    queued.fn = nullptr;
+    busy.submit(queued, 1);
+    EXPECT_FALSE(busy.wait_idle(5'000'000))
+        << "Finite timeout must report false while queues are non-empty";
+
+    // Out-of-range submit (not kRoundRobin sentinel) wraps via round-robin.
+    WorkStealingRuntime rt(2, false, 8, IdlePolicy::Adaptive, false);
+    rt.start();
+    constexpr uint32_t kTasks = 64;
+    std::atomic<uint32_t> executed{0};
+    auto fn = [](void* arg, uint32_t) {
+        static_cast<std::atomic<uint32_t>*>(arg)->fetch_add(
+            1, std::memory_order_relaxed);
+    };
+    // First a null-fn task: execute_task's if(task.fn) false branch.
+    OctulipTask null_task{};
+    null_task.fn = nullptr;
+    rt.submit(null_task, 99);
+    for (uint32_t i = 0; i < kTasks; ++i) {
+        OctulipTask task{};
+        task.fn = fn;
+        task.arg = &executed;
+        task.task_id = i;
+        rt.submit(task, 2 + (i % 3));
+    }
+    ASSERT_TRUE(wait_until([&] {
+        return executed.load(std::memory_order_relaxed) >= kTasks;
+    }, std::chrono::seconds(5)));
+    ASSERT_TRUE(wait_until([&] {
+        return rt.get_stats().total_tasks_executed >= kTasks + 1u;
+    }, std::chrono::seconds(5)));
+    rt.stop();
+    rt.stop();
+    EXPECT_EQ(executed.load(), kTasks);
+}
+
+// ---------------------------------------------------------------------------
+// Branch coverage: idle policy variants, pin/core_map bounds, backpressure.
+// ---------------------------------------------------------------------------
+TEST(WorkStealingBranches, IdlePoliciesCoreMapAndBackpressure) {
+    const IdlePolicy policies[] = {
+        IdlePolicy::Hot, IdlePolicy::Adaptive, IdlePolicy::Eco};
+    for (const IdlePolicy policy : policies) {
+        std::atomic<uint32_t> executed{0};
+        auto fn = [](void* arg, uint32_t) {
+            static_cast<std::atomic<uint32_t>*>(arg)->fetch_add(
+                1, std::memory_order_relaxed);
+        };
+
+        WorkStealingRuntime rt(2, false, 8, policy, false);
+        rt.start();
+        // Let workers idle long enough to exercise each handle_idle branch
+        // (Adaptive grace ramp, Eco yield after 16 spins, Hot fixed pauses).
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
+        constexpr uint32_t kTasks = 200;
+        for (uint32_t i = 0; i < kTasks; ++i) {
+            OctulipTask task{};
+            task.fn = fn;
+            task.arg = &executed;
+            task.task_id = i;
+            rt.submit(task, WorkStealingRuntime::kRoundRobin);
+        }
+        ASSERT_TRUE(wait_until([&] {
+            return executed.load(std::memory_order_relaxed) >= kTasks;
+        }, std::chrono::seconds(5)))
+            << "Idle policy run timed out at policy "
+            << static_cast<int>(policy);
+        rt.stop();
+        EXPECT_EQ(executed.load(), kTasks);
+    }
+
+    // Pinning with a core map smaller than worker count hits the bounds return.
+    {
+        std::atomic<uint32_t> executed{0};
+        WorkStealingRuntime pinned(2, true, 8, IdlePolicy::Hot, false);
+        const uint32_t map[] = {0};
+        pinned.set_core_map(map, 1);
+        pinned.start();
+        OctulipTask task{};
+        task.fn = [](void* arg, uint32_t) {
+            static_cast<std::atomic<uint32_t>*>(arg)->fetch_add(
+                1, std::memory_order_relaxed);
+        };
+        task.arg = &executed;
+        pinned.submit(task, 1);
+        ASSERT_TRUE(wait_until([&] {
+            return executed.load(std::memory_order_relaxed) >= 1u;
+        }, std::chrono::seconds(5)));
+        pinned.stop();
+        EXPECT_EQ(executed.load(), 1u);
+    }
+
+    // Pinning without a core map uses worker index directly.
+    {
+        std::atomic<uint32_t> executed{0};
+        WorkStealingRuntime pinned(1, true, 8, IdlePolicy::Hot, false);
+        pinned.start();
+        OctulipTask task{};
+        task.fn = [](void* arg, uint32_t) {
+            static_cast<std::atomic<uint32_t>*>(arg)->fetch_add(
+                1, std::memory_order_relaxed);
+        };
+        task.arg = &executed;
+        pinned.submit(task, 0);
+        ASSERT_TRUE(wait_until([&] {
+            return executed.load(std::memory_order_relaxed) >= 1u;
+        }, std::chrono::seconds(5)));
+        pinned.stop();
+        EXPECT_EQ(executed.load(), 1u);
+    }
+
+    // Tiny inbox + one worker: producer outruns consumer -> push failure,
+    // spin (<64) then yield (>=64) backpressure path.
+    {
+        std::atomic<uint32_t> executed{0};
+        WorkStealingRuntime rt(1, false, 2, IdlePolicy::Adaptive, false);
+        rt.start();
+        constexpr uint32_t kTasks = 500;
+        for (uint32_t i = 0; i < kTasks; ++i) {
+            OctulipTask task{};
+            task.fn = [](void* arg, uint32_t) {
+                static_cast<std::atomic<uint32_t>*>(arg)->fetch_add(
+                    1, std::memory_order_relaxed);
+            };
+            task.arg = &executed;
+            task.task_id = i;
+            rt.submit(task, 0);
+        }
+        ASSERT_TRUE(wait_until([&] {
+            return executed.load(std::memory_order_relaxed) >= kTasks;
+        }, std::chrono::seconds(10)));
+        rt.stop();
+        EXPECT_EQ(executed.load(), kTasks);
+    }
 }

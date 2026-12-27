@@ -19,8 +19,28 @@
 #include <atomic>
 #include <bit>
 #include <cstdint>
+#include <cstring>
 #include <thread>
 #include <vector>
+
+// ---------------------------------------------------------------------------
+// License guard: must run before any successful verification in this process.
+// ---------------------------------------------------------------------------
+TEST(CApi, UnvalidatedLicenseGuards) {
+    EXPECT_EQ(octulip_get_license_tier(), OCTULIP_TIER_NONE);
+
+    EXPECT_EQ(octulip_create(), nullptr);
+    EXPECT_EQ(octulip_engine_create(), nullptr);
+
+    OctulipRuntimeConfig rt_cfg{};
+    rt_cfg.num_workers = 1;
+    EXPECT_EQ(octulip_runtime_create_ex(&rt_cfg), nullptr);
+    EXPECT_EQ(octulip_runtime_create(1, false), nullptr);
+
+    OctulipCoreEngineConfig ce_cfg{};
+    ce_cfg.requested_workers = 1;
+    EXPECT_EQ(octulip_core_engine_create(&ce_cfg), nullptr);
+}
 
 // ---------------------------------------------------------------------------
 // Sprint 12: C-ABI paket yolu (push -> pop, sıra korunumu)
@@ -555,4 +575,196 @@ TEST(CApi, CoreEngineNullGuardsAndSummary) {
     EXPECT_TRUE(out.arena_backed == 0 || out.arena_backed == 1);
 
     octulip_core_engine_destroy(engine);
+}
+
+TEST(CApi, EncryptDecryptNullTamperedValid) {
+    EXPECT_FALSE(octulip_encrypt_packet(nullptr, 0, 0));
+    EXPECT_FALSE(octulip_decrypt_packet(nullptr, 0, 0));
+
+    alignas(64) OctulipPacket pkt{};
+    pkt.id = 7;
+    pkt.x = 1.5f;
+    pkt.y = -2.25f;
+    pkt.z = 3.75f;
+    pkt.w = -4.5f;
+    pkt.vx = 5.25f;
+    pkt.vy = -6.75f;
+    pkt.vz = 7.125f;
+    pkt.vw = -8.25f;
+    for (int i = 0; i < 4; ++i) {
+        pkt.payload[i] = static_cast<float>(i) + 0.5f;
+    }
+    const OctulipPacket original = pkt;
+
+    constexpr uint64_t kKeyLow  = 0x0123456789ABCDEFull;
+    constexpr uint64_t kKeyHigh = 0xFEDCBA9876543210ull;
+
+    ASSERT_TRUE(octulip_encrypt_packet(&pkt, kKeyLow, kKeyHigh));
+
+    // Wrong key must fail authentication and leave payload untouched.
+    EXPECT_FALSE(octulip_decrypt_packet(&pkt, kKeyLow ^ 1ull, kKeyHigh));
+
+    // Correct key restores all 48 payload bytes.
+    ASSERT_TRUE(octulip_decrypt_packet(&pkt, kKeyLow, kKeyHigh));
+    EXPECT_EQ(std::memcmp(&pkt, &original, 48), 0);
+
+    // Tampered authentication tag (OctulipPacket::flags overlaps auth_tag[0]).
+    ASSERT_TRUE(octulip_encrypt_packet(&pkt, kKeyLow, kKeyHigh));
+    pkt.flags ^= 0x01u;
+    EXPECT_FALSE(octulip_decrypt_packet(&pkt, kKeyLow, kKeyHigh));
+}
+
+TEST(CApi, RuntimeCpuAndIdlePolicyVariants) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+
+    // AUTO + Eco idle + boost priority.
+    OctulipRuntimeConfig eco{};
+    eco.num_workers = 1;
+    eco.cpu_policy = OCTULIP_CPU_AUTO;
+    eco.idle_policy = 2;
+    eco.boost_priority = 1;
+    eco.inbox_capacity = 0;
+    OctulipRuntimeHandle eco_rt = octulip_runtime_create_ex(&eco);
+    ASSERT_NE(eco_rt, nullptr);
+    uint32_t auto_map[4]{};
+    EXPECT_EQ(octulip_runtime_get_core_map(eco_rt, auto_map, 4), 1u);
+    octulip_runtime_destroy(eco_rt);
+
+    // AUTO request larger than detected topology -> sequential fallback (empty map).
+    OctulipRuntimeConfig big{};
+    big.num_workers = 64;
+    big.cpu_policy = OCTULIP_CPU_AUTO;
+    big.idle_policy = 9; // invalid -> Adaptive
+    big.pin_cores = 0;
+    big.boost_priority = 0;
+    big.inbox_capacity = 64;
+    OctulipRuntimeHandle big_rt = octulip_runtime_create_ex(&big);
+    ASSERT_NE(big_rt, nullptr);
+    uint32_t big_map[128]{};
+    EXPECT_EQ(octulip_runtime_get_core_map(big_rt, big_map, 128), 0u);
+    octulip_runtime_destroy(big_rt);
+
+    // Unknown cpu_policy value hits the switch default arm.
+    OctulipRuntimeConfig other{};
+    other.num_workers = 1;
+    other.cpu_policy = static_cast<OctulipCpuPolicy>(99);
+    other.idle_policy = 1;
+    OctulipRuntimeHandle other_rt = octulip_runtime_create_ex(&other);
+    ASSERT_NE(other_rt, nullptr);
+    octulip_runtime_destroy(other_rt);
+}
+
+namespace {
+std::atomic<uint64_t> g_multi_chunk_components{0};
+std::atomic<uint32_t> g_multi_chunk_calls{0};
+std::atomic<uint32_t> g_multi_chunk_max{0};
+
+void multi_chunk_system(void* data, uint32_t count, uint32_t) {
+    auto* p = static_cast<uint8_t*>(data);
+    if (count > 0) {
+        p[0] = static_cast<uint8_t>(p[0] + 1);
+    }
+    g_multi_chunk_components.fetch_add(count, std::memory_order_relaxed);
+    g_multi_chunk_calls.fetch_add(1, std::memory_order_relaxed);
+    uint32_t prev = g_multi_chunk_max.load(std::memory_order_relaxed);
+    while (count > prev && !g_multi_chunk_max.compare_exchange_weak(
+                               prev, count, std::memory_order_relaxed)) {
+    }
+}
+} // namespace
+
+TEST(CApi, EcsMultiBankChunkingAndZeroCountArena) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+    g_multi_chunk_components.store(0);
+    g_multi_chunk_calls.store(0);
+    g_multi_chunk_max.store(0);
+
+    OctulipEngineHandle eng = octulip_engine_create();
+    ASSERT_NE(eng, nullptr);
+    ASSERT_TRUE(octulip_engine_init(eng));
+    OctulipEcsHandle ecs = octulip_ecs_create_registry(eng);
+    ASSERT_NE(ecs, nullptr);
+
+    // 160B stride -> 102 components/bank; 300 components spans 3 banks
+    // (102 + 102 + 96) and produces multiple chunks (>256 total components).
+    constexpr uint32_t kN   = 300;
+    constexpr uint32_t kCSZ = 160;
+    std::vector<uint8_t> comp(kCSZ, 0);
+    std::vector<uint64_t> ids(kN);
+    for (uint32_t i = 0; i < kN; ++i) {
+        ids[i] = octulip_ecs_create_entity(ecs, 0);
+        ASSERT_NE(ids[i], 0u);
+        ASSERT_TRUE(octulip_ecs_set_component(ecs, ids[i], comp.data(), kCSZ));
+    }
+
+    // Oversized component: component_size is latched, count stays 0 -> dispatch
+    // must take the component_count == 0 early-return guard.
+    const uint64_t zero_count_entity = octulip_ecs_create_entity(ecs, 2);
+    ASSERT_NE(zero_count_entity, 0u);
+    uint8_t small[16]{};
+    EXPECT_FALSE(octulip_ecs_set_component(ecs, zero_count_entity, small, 20000));
+
+    OctulipRuntimeHandle rt = octulip_runtime_create(2, false);
+    ASSERT_NE(rt, nullptr);
+    octulip_runtime_start(rt);
+
+    octulip_ecs_dispatch_system(rt, ecs, 0, kCSZ, &multi_chunk_system);
+    octulip_ecs_dispatch_system(rt, ecs, 2, 0, &multi_chunk_system);
+
+    octulip_runtime_stop(rt);
+    octulip_runtime_destroy(rt);
+
+    EXPECT_EQ(g_multi_chunk_components.load(), kN);
+    EXPECT_GE(g_multi_chunk_calls.load(), 3u);
+    EXPECT_LE(g_multi_chunk_max.load(), 102u);
+
+    octulip_ecs_destroy_registry(ecs);
+    octulip_engine_destroy(eng);
+}
+
+TEST(CApi, CoreEngineConfigFlagPermutations) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+
+    // All optional flags enabled; zero slab count/threads and null path use defaults;
+    // idle_policy == 0 (Hot).
+    OctulipCoreEngineConfig hot{};
+    hot.requested_workers           = 1;
+    hot.initial_slab_banks_per_pool = 0;
+    hot.enable_crash_protection     = 1;
+    hot.enable_rt_guard             = 1;
+    hot.boost_worker_priority       = 1;
+    hot.idle_policy                 = 0;
+    hot.duckdb_path                 = nullptr;
+    hot.duckdb_threads              = 0;
+    OctulipCoreEngineHandle hot_engine = octulip_core_engine_create(&hot);
+    ASSERT_NE(hot_engine, nullptr);
+    octulip_core_engine_destroy(hot_engine);
+
+    // All optional flags disabled; empty db path and 2 threads; idle_policy == 2 (Eco).
+    OctulipCoreEngineConfig eco{};
+    eco.requested_workers           = 1;
+    eco.initial_slab_banks_per_pool = 1;
+    eco.enable_crash_protection     = 0;
+    eco.enable_rt_guard             = 0;
+    eco.boost_worker_priority       = 0;
+    eco.idle_policy                 = 2;
+    eco.duckdb_path                 = "";
+    eco.duckdb_threads              = 2;
+    OctulipCoreEngineHandle eco_engine = octulip_core_engine_create(&eco);
+    ASSERT_NE(eco_engine, nullptr);
+    octulip_core_engine_destroy(eco_engine);
+
+    // Invalid idle_policy and auto workers fall back to Adaptive/default behavior.
+    OctulipCoreEngineConfig invalid{};
+    invalid.requested_workers           = 0;
+    invalid.initial_slab_banks_per_pool = 1;
+    invalid.enable_crash_protection     = 0;
+    invalid.enable_rt_guard             = 0;
+    invalid.boost_worker_priority       = 1;
+    invalid.idle_policy                 = 9;
+    invalid.duckdb_path                 = ":memory:";
+    invalid.duckdb_threads              = 1;
+    OctulipCoreEngineHandle invalid_engine = octulip_core_engine_create(&invalid);
+    ASSERT_NE(invalid_engine, nullptr);
+    octulip_core_engine_destroy(invalid_engine);
 }

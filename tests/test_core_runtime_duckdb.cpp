@@ -6,6 +6,290 @@
 #include <thread>
 #include <vector>
 
+namespace {
+
+template <typename Pred>
+bool wait_until(Pred pred, int timeout_ms = 5000) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return pred();
+}
+
+int run_extended_branch_tests() {
+    using namespace octulip::runtime;
+    using namespace octulip;
+
+    int failures = 0;
+    auto expect = [&failures](bool cond, const char* msg) -> bool {
+        if (!cond) {
+            std::cerr << "HATA: " << msg << '\n';
+            ++failures;
+        }
+        return cond;
+    };
+
+    // 1. Uninitialized engine guards
+    {
+        CoreRuntimeEngine uninit;
+        uninit.shutdown();
+        core::OctulipTask task{};
+        task.fn = [](void*, uint32_t) {};
+        uninit.submit(task);
+        uninit.record_epoch_telemetry(1.0f, 1);
+        expect(!uninit.inspect_and_defend_pool(core::POOL_COUNT, true),
+               "inspect invalid pool id");
+        expect(!uninit.heal_pool(core::POOL_COUNT), "heal invalid pool id");
+        expect(!uninit.is_pool_quarantined(core::POOL_COUNT),
+               "is_pool_quarantined invalid pool id");
+        expect(uninit.route_optimal_pool(core::POOL_COUNT) == 0,
+               "route invalid pool id");
+    }
+
+    // 2. Arena allocation failure
+    {
+        CoreEngineConfig cfg;
+        cfg.initial_slab_banks_per_pool = (size_t{1} << 40);
+        cfg.enable_crash_protection = false;
+        cfg.enable_rt_guard = false;
+        CoreRuntimeEngine engine(cfg);
+        expect(!engine.initialize(), "huge arena allocation must fail");
+        engine.shutdown();
+    }
+
+    // 3. Invalid DuckDB configuration fails initialize after runtime start
+    {
+        CoreEngineConfig cfg;
+        cfg.initial_slab_banks_per_pool = 1;
+        cfg.enable_crash_protection = false;
+        cfg.enable_rt_guard = false;
+        cfg.requested_workers = 1;
+        cfg.duckdb.db_path = ":memory:";
+        cfg.duckdb.memory_limit = "NOT_A_VALID_MEMORY_LIMIT";
+        cfg.duckdb.duckdb_threads = 1;
+        cfg.duckdb.ring_capacity = 8;
+        CoreRuntimeEngine engine(cfg);
+        expect(!engine.initialize(), "invalid duckdb memory_limit must fail initialize");
+        engine.shutdown();
+    }
+
+    // 4. Normal engine: init permutations, inspect/heal branches, null actual_pool_out
+    {
+        const auto topo = core::detect_cpu_topology();
+        size_t hot_cores = topo.worker_order.size();
+        if (hot_cores > 2) --hot_cores;
+
+        CoreEngineConfig cfg;
+        cfg.requested_workers = static_cast<uint32_t>(hot_cores + 1);
+        cfg.initial_slab_banks_per_pool = 2;
+        cfg.enable_crash_protection = false;
+        cfg.enable_rt_guard = false;
+        cfg.duckdb.db_path = ":memory:";
+        cfg.duckdb.memory_limit = "64MB";
+        cfg.duckdb.duckdb_threads = 1;
+        cfg.duckdb.cold_core_id = 0;
+        cfg.duckdb.ring_capacity = 16;
+        cfg.duckdb.flush_batch_size = 4;
+        cfg.duckdb.idle_sleep_ms = 1;
+
+        CoreRuntimeEngine engine(cfg);
+        expect(engine.initialize(), "extended engine initialize");
+        expect(engine.initialize(), "second initialize returns true");
+        expect(!engine.is_pool_quarantined(core::POOL_COUNT),
+               "invalid is_pool_quarantined");
+        expect(engine.route_optimal_pool(core::POOL_COUNT) == 0,
+               "invalid route_optimal_pool");
+        expect(!engine.inspect_and_defend_pool(core::POOL_COUNT, true),
+               "invalid inspect_and_defend_pool");
+        expect(!engine.heal_pool(core::POOL_COUNT), "invalid heal_pool");
+
+        expect(!engine.inspect_and_defend_pool(0, false),
+               "clean inspect while orbiting returns false");
+        expect(engine.inspect_and_defend_pool(0, true), "quarantine pool 0");
+        expect(!engine.inspect_and_defend_pool(0, true),
+               "inspect same quarantined pool returns false");
+        expect(!engine.inspect_and_defend_pool(0, false),
+               "no-anomaly inspect while isolated returns false");
+        expect(engine.inspect_and_defend_pool(1, true),
+               "quarantine pool 1 while isolated");
+        expect(engine.is_pool_quarantined(0) && engine.is_pool_quarantined(1),
+               "pools 0 and 1 are quarantined");
+        expect(engine.heal_pool(0), "heal pool 0 with pool 1 still quarantined");
+        expect(engine.heal_pool(1), "heal last quarantined pool triggers mitosis");
+        expect(!engine.heal_pool(1), "heal already clean pool returns false");
+        expect(!engine.is_pool_quarantined(1), "pool 1 healed");
+
+        auto* bank = engine.acquire_slab(0, nullptr);
+        expect(bank != nullptr, "acquire_slab with null actual_pool_out");
+        if (bank) engine.release_slab(0, bank);
+
+        engine.shutdown();
+        engine.shutdown();
+    }
+
+    // 5. Zero-capacity pools: capacity=0 utilization guard + telemetry edge values
+    {
+        CoreEngineConfig cfg;
+        cfg.initial_slab_banks_per_pool = 0;
+        cfg.enable_crash_protection = false;
+        cfg.enable_rt_guard = false;
+        cfg.requested_workers = 1;
+        cfg.duckdb.db_path = ":memory:";
+        cfg.duckdb.memory_limit = "64MB";
+        cfg.duckdb.duckdb_threads = 1;
+        cfg.duckdb.ring_capacity = 16;
+        cfg.duckdb.flush_batch_size = 1;
+        cfg.duckdb.idle_sleep_ms = 1;
+
+        CoreRuntimeEngine engine(cfg);
+        expect(engine.initialize(), "zero-bank engine initialize");
+        const uint8_t routed = engine.route_optimal_pool(0);
+        expect(routed < core::POOL_COUNT, "zero-bank route returns valid pool");
+
+        engine.record_epoch_telemetry(0.0f, 0);
+        engine.record_epoch_telemetry(-1.0f, 65535);
+        engine.record_epoch_telemetry(350.0f, 16);
+        expect(wait_until([&] { return engine.telemetry().persisted_count() >= 3; }),
+               "zero-bank telemetry persisted 3 samples");
+        const auto summary = engine.telemetry().query_recent_summary(10);
+        expect(summary.ok, "zero-bank summary ok");
+        expect(summary.sample_count >= 3, "zero-bank summary sample_count");
+        expect(summary.avg_ram_utilization < 1e-9, "zero capacity utilization guard");
+        expect(summary.total_isolations == 0, "zero-bank summary isolations");
+
+        engine.shutdown();
+        engine.shutdown();
+    }
+
+    // 6. SPSC ring empty/full and zero-capacity guard
+    {
+        storage::SpscRing<int> ring(4);
+        expect(ring.empty(), "new ring empty");
+        int out = -1;
+        expect(!ring.pop(out), "pop empty ring fails");
+        for (int i = 1; i <= 4; ++i) {
+            expect(ring.push(i), "ring push within capacity");
+        }
+        expect(!ring.empty(), "full ring not empty");
+        expect(!ring.push(5), "push into full ring fails");
+        for (int i = 1; i <= 4; ++i) {
+            expect(ring.pop(out) && out == i, "ring pop FIFO order");
+        }
+        expect(ring.empty(), "drained ring empty");
+        expect(!ring.pop(out), "pop drained ring fails");
+
+        storage::SpscRing<int> zero_ring(0);
+        expect(zero_ring.empty(), "zero-capacity ring empty");
+        expect(!zero_ring.push(1), "zero-capacity ring push fails");
+        expect(!zero_ring.pop(out), "zero-capacity ring pop fails");
+    }
+
+    // 7. Invalid DuckDB path, summary before/after failed start, repeated stop
+    {
+        storage::DuckDBBridgeConfig cfg;
+        cfg.db_path = "__octulip_missing_dir_9f3c__/telemetry.duckdb";
+        cfg.memory_limit = "64MB";
+        cfg.ring_capacity = 8;
+        storage::DuckDBTelemetryBridge bridge(cfg);
+        expect(!bridge.query_recent_summary(10).ok, "summary before start not ok");
+        expect(!bridge.start(), "invalid db path start fails");
+        expect(!bridge.query_recent_summary(10).ok, "summary after failed start not ok");
+        bridge.stop();
+        bridge.stop();
+    }
+
+    // 8. Invalid memory limit directly on bridge (query failure branch)
+    {
+        storage::DuckDBBridgeConfig cfg;
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = "BOGUS_UNIT";
+        cfg.ring_capacity = 8;
+        storage::DuckDBTelemetryBridge bridge(cfg);
+        expect(!bridge.start(), "invalid memory limit bridge start fails");
+        bridge.stop();
+    }
+
+    // 9. Preloaded batches, flush thresholds, pin true branch, idle sleep branch
+    {
+        storage::DuckDBBridgeConfig cfg;
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = "64MB";
+        cfg.ring_capacity = 8;
+        cfg.flush_batch_size = 2;
+        cfg.idle_sleep_ms = 1;
+        cfg.cold_core_id = 0;
+        storage::DuckDBTelemetryBridge bridge(cfg);
+        for (uint64_t i = 0; i < 5; ++i) {
+            storage::TelemetrySample s{};
+            s.timestamp_ns = i + 1;
+            s.sentinel_isolations = 2;
+            s.supervisor_active_bytes = (i == 0) ? 0 : 50;
+            s.supervisor_capacity_bytes = (i == 0) ? 0 : 100;
+            s.p99_latency_us = 10.0f * static_cast<float>(i + 1);
+            expect(bridge.push_sample(s), "preload sample push");
+        }
+        expect(bridge.dropped_count() == 0, "no drops before start");
+        expect(bridge.start(), "preloaded bridge start");
+        expect(bridge.start(), "second bridge start returns true");
+        expect(wait_until([&] { return bridge.persisted_count() == 5; }),
+               "preloaded bridge persisted 5");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const auto summary = bridge.query_recent_summary(10);
+        expect(summary.ok, "preloaded bridge summary ok");
+        expect(summary.sample_count == 5, "preloaded bridge summary count");
+        expect(summary.avg_p99_us > 0.0, "preloaded bridge avg p99");
+        expect(summary.avg_ram_utilization > 0.0, "preloaded bridge utilization");
+        expect(summary.total_isolations == 2, "preloaded bridge isolations");
+        bridge.stop();
+        bridge.stop();
+    }
+
+    // 10. Stop drains queued samples; cold_core_id >= 64 pin fallback
+    {
+        storage::DuckDBBridgeConfig cfg;
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = "64MB";
+        cfg.ring_capacity = 8;
+        cfg.flush_batch_size = 2;
+        cfg.idle_sleep_ms = 1;
+        cfg.cold_core_id = 64;
+        storage::DuckDBTelemetryBridge bridge(cfg);
+        for (uint64_t i = 0; i < 3; ++i) {
+            storage::TelemetrySample s{};
+            s.timestamp_ns = 100 + i;
+            expect(bridge.push_sample(s), "drain sample push");
+        }
+        expect(bridge.start(), "drain bridge start");
+        bridge.stop();
+        expect(bridge.persisted_count() == 3, "stop drains queued samples");
+        expect(!bridge.query_recent_summary(10).ok, "summary after stop not ok");
+    }
+
+    // 11. Zero-capacity ring bridge: drop accounting + cold_core_id -1 pin branch
+    {
+        storage::DuckDBBridgeConfig cfg;
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = "64MB";
+        cfg.ring_capacity = 0;
+        cfg.flush_batch_size = 1;
+        cfg.idle_sleep_ms = 1;
+        cfg.cold_core_id = -1;
+        storage::DuckDBTelemetryBridge bridge(cfg);
+        expect(bridge.start(), "zero-ring bridge start");
+        storage::TelemetrySample s{};
+        expect(!bridge.push_sample(s), "zero-ring push drops");
+        expect(bridge.dropped_count() == 1, "zero-ring dropped count");
+        expect(bridge.persisted_count() == 0, "zero-ring no persist");
+        bridge.stop();
+    }
+
+    return failures == 0 ? 0 : 30;
+}
+
+} // namespace
+
 int main() {
     using namespace octulip::runtime;
 
@@ -157,5 +441,5 @@ int main() {
         << " | Avg Batch Latency: " << summary.avg_p99_us << " us\n";
 
     engine.shutdown();
-    return 0;
+    return run_extended_branch_tests();
 }
