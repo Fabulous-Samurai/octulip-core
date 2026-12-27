@@ -6,7 +6,7 @@
 
 namespace octulip::simd {
 
-// RMSNorm: out[i] = (x[i] / sqrt(mean(x^2) + eps)) * weight[i]
+// RMSNorm: normalizes input by root-mean-square and scales by weight
 void apply_rmsnorm(
     float* out,
     const float* in,

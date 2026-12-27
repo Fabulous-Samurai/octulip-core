@@ -41,9 +41,7 @@ public:
 
     explicit ChaseLevDeque(size_t capacity = DEFAULT_CAPACITY)
         : buffer_mask_(capacity - 1),
-          buffer_(std::make_unique<Cell[]>(capacity)),
-          top_(0),
-          bottom_(0) {
+          buffer_(std::make_unique<Cell[]>(capacity)) {
         if (!std::has_single_bit(capacity)) {
             throw std::invalid_argument("Capacity must be a power of 2");
         }
@@ -138,8 +136,8 @@ private:
     const std::unique_ptr<Cell[]> buffer_;
 
     // İşaretli tam sayılar (underflow güvenli)
-    alignas(64) std::atomic<int64_t> top_;
-    alignas(64) std::atomic<int64_t> bottom_;
+    alignas(64) std::atomic<int64_t> top_{0};
+    alignas(64) std::atomic<int64_t> bottom_{0};
 };
 
 } // namespace octulip::core

@@ -36,7 +36,9 @@ inline uint64_t rtg_tick() noexcept {
     _mm_lfence();
     return t;
   #else
-    uint32_t lo, hi, aux;
+    uint32_t lo = 0;
+    uint32_t hi = 0;
+    uint32_t aux = 0;
     __asm__ volatile("lfence\n\trdtscp\n\tlfence"
                      : "=a"(lo), "=d"(hi), "=c"(aux) : : "memory");
     return (static_cast<uint64_t>(hi) << 32) | static_cast<uint64_t>(lo);
@@ -224,10 +226,10 @@ OCTULIP_RT_API int32_t octulip_rt_fingerprint_json(char* out, uint32_t cap) {
     octulip_rt_clock_end(start, &end, &diag);
 
     int n = std::snprintf(out, cap,
-        "{\"cores\":%u,\"physical\":%u,\"hybrid\":%u,\"e_cores\":%u,\"smt\":%u,"
-        "\"ns_per_tick\":%.3f,\"freq_ratio_api\":%.2f,"
-        "\"ovh_start\":%llu,\"ovh_end\":%llu,"
-        "\"freq\":\"%s\"}",
+        R"({"cores":%u,"physical":%u,"hybrid":%u,"e_cores":%u,"smt":%u,)"
+        R"("ns_per_tick":%.3f,"freq_ratio_api":%.2f,)"
+        R"("ovh_start":%llu,"ovh_end":%llu,)"
+        R"("freq":"%s"})",
         env.logical_cores, env.physical_cores, env.hybrid, env.e_core_count, env.smt_present,
         env.ns_per_tick, env.freq_ratio_api,
         (unsigned long long)start, (unsigned long long)end,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "include/config.hpp"
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <atomic>
@@ -15,7 +16,7 @@ namespace octulip::security {
 // 7 adet 64-bit blok (448 bit) + 1 adet 64-bit seed = 56 + 8 = 64 byte
 class alignas(64) AdaptiveBloomFilter {
 private:
-    alignas(64) uint64_t bits_[7] = {0}; // 7 * 8 = 56 byte
+    alignas(64) std::array<uint64_t, 7> bits_{}; // 7 * 8 = 56 byte
     uint64_t seed_;                      // 8 byte
     // Toplam 64 byte (Tam 1 L1 Cache Line!)
 
@@ -68,7 +69,7 @@ public:
 
     // Filtreyi temizle
     void clear() noexcept {
-        std::memset(bits_, 0, sizeof(bits_));
+        bits_.fill(0);
     }
 };
 

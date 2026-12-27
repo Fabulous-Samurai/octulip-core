@@ -35,6 +35,7 @@
 #include <expected>
 #include <new>
 #include <string>
+#include <utility>
 #include <vector>
 
 // --- HATA YÖNETİMİ SİSTEMİ (std::expected) ---
@@ -49,7 +50,7 @@ enum class OctulipStatus : uint8_t {
 #if defined(__cpp_lib_expected) && __cpp_lib_expected >= 202202L
 template <typename T, typename... Args>
 [[nodiscard]] std::expected<T*, OctulipStatus> create_object(Args&&... args) noexcept {
-    T* ptr = new (std::nothrow) T(std::forward<Args>(args)...);
+    auto* ptr = new (std::nothrow) T(std::forward<Args>(args)...);
     if (!ptr) [[unlikely]] {
         return std::unexpected(OctulipStatus::AllocationFailed);
     }
@@ -77,7 +78,7 @@ template <typename T, typename... Args>
 #endif
 
 inline void secure_memzero(void* ptr, size_t count) noexcept {
-    volatile uint8_t* p = static_cast<volatile uint8_t*>(ptr);
+    auto* p = static_cast<volatile uint8_t*>(ptr);
     while (count--) {
         *p++ = 0;
     }
@@ -107,7 +108,7 @@ OCTULIP_API bool octulip_verify_license(const char* license_key) {
     if (!license_key) return false;
     if (const auto info = octulip::security::LicenseManager::verify_full(license_key); info.valid) {
         g_license_validated.store(true, std::memory_order_relaxed);
-        g_license_tier.store(static_cast<int32_t>(info.tier), std::memory_order_relaxed);
+        g_license_tier.store(static_cast<int32_t>(std::to_underlying(info.tier)), std::memory_order_relaxed);
         return true;
     }
     return false;
@@ -128,12 +129,12 @@ OCTULIP_API OctulipHandle octulip_create(void) {
     }
 
     auto ctx_res = create_object<OctulipRuntimeContext>();
-    if (!ctx_res) [[unlikely]] return nullptr;
+    if (!ctx_res.has_value()) [[unlikely]] return nullptr;
 
     auto* ctx = ctx_res.value();
 
     auto pump_res = create_object<octulip::storage::AsyncDBPump>(ctx->db, ctx->ring_buffer);
-    if (!pump_res) [[unlikely]] {
+    if (!pump_res.has_value()) [[unlikely]] {
         delete ctx;
         return nullptr;
     }
@@ -202,7 +203,7 @@ OCTULIP_API int32_t octulip_execute_sql(OctulipHandle handle, const char* sql, i
 
 OCTULIP_API uint64_t octulip_get_processed_count(OctulipHandle handle) {
     if (!handle) [[unlikely]] return 0;
-    auto* ctx = static_cast<OctulipRuntimeContext*>(handle);
+    const auto* ctx = static_cast<const OctulipRuntimeContext*>(handle);
     return ctx->processed_count.load(std::memory_order_relaxed);
 }
 
@@ -226,7 +227,7 @@ OCTULIP_API OctulipRuntimeHandle octulip_runtime_create_ex(const OctulipRuntimeC
         inbox,
         pol,
         cfg->boost_priority != 0);
-    if (!rt_res) [[unlikely]] return nullptr;
+    if (!rt_res.has_value()) [[unlikely]] return nullptr;
 
     auto* rt = rt_res.value();
 
@@ -263,7 +264,7 @@ OCTULIP_API OctulipRuntimeHandle octulip_runtime_create_ex(const OctulipRuntimeC
 OCTULIP_API uint32_t octulip_runtime_get_core_map(OctulipRuntimeHandle rt,
                                                   uint32_t* out, uint32_t max_entries) {
     if (!rt || !out || max_entries == 0) [[unlikely]] return 0;
-    auto* runtime = static_cast<octulip::core::WorkStealingRuntime*>(rt);
+    const auto* runtime = static_cast<const octulip::core::WorkStealingRuntime*>(rt);
     const auto& map = runtime->core_map();
 
     uint32_t n = 0;
@@ -331,7 +332,7 @@ OCTULIP_API OctulipEngineHandle octulip_engine_create(void) {
     if (!g_license_validated.load(std::memory_order_relaxed)) return nullptr;
 
     auto eng_res = create_object<octulip::Engine>();
-    if (!eng_res) [[unlikely]] return nullptr;
+    if (!eng_res.has_value()) [[unlikely]] return nullptr;
     return static_cast<OctulipEngineHandle>(eng_res.value());
 }
 
@@ -399,7 +400,7 @@ OCTULIP_API bool octulip_decrypt_packet(OctulipPacket* packet, uint64_t key_low,
 
 OCTULIP_API void octulip_runtime_get_stats(OctulipRuntimeHandle rt, OctulipRuntimeStats* out_stats) {
     if (!rt || !out_stats) [[unlikely]] return;
-    auto* runtime = static_cast<octulip::core::WorkStealingRuntime*>(rt);
+    const auto* runtime = static_cast<const octulip::core::WorkStealingRuntime*>(rt);
 
     octulip::core::RuntimeStats cpp_stats = runtime->get_stats();
 
@@ -414,9 +415,9 @@ OCTULIP_API void octulip_runtime_get_stats(OctulipRuntimeHandle rt, OctulipRunti
 OCTULIP_API void octulip_math_batch_transform_aos(OctulipMat4 mat, float* aos_data, uint32_t count) {
     if (!aos_data || count == 0) [[unlikely]] return;
 
-    float* soa_x = new float[count];
-    float* soa_y = new float[count];
-    float* soa_z = new float[count];
+    auto* soa_x = new float[count];
+    auto* soa_y = new float[count];
+    auto* soa_z = new float[count];
 
     octulip::math::AoSToSoA(aos_data, count, soa_x, soa_y, soa_z);
 
@@ -499,7 +500,7 @@ OCTULIP_API void octulip_ecs_dispatch_system(
     if (pool_id >= octulip::core::POOL_COUNT) return;
 
     auto* rt       = static_cast<octulip::core::WorkStealingRuntime*>(runtime);
-    auto* registry = static_cast<octulip::ecs::OctahedralRegistry*>(ecs);
+    const auto* registry = static_cast<const octulip::ecs::OctahedralRegistry*>(ecs);
 
     const auto* arena = registry->arena(pool_id);
     if (!arena || arena->component_size == 0 || arena->component_count == 0) return;
@@ -517,7 +518,7 @@ OCTULIP_API void octulip_ecs_dispatch_system(
     size_t num_tasks = 0;
     {
         size_t rem = arena->component_count;
-        for (size_t bank_idx = 0; bank_idx < arena->banks.size(); ++bank_idx) {
+        for ([[maybe_unused]] const auto* bank : arena->banks) {
             if (rem == 0) break;
             const size_t in_bank = std::min(rem, per_bank);
             num_tasks += (in_bank + chunk - 1) / chunk;
@@ -542,14 +543,14 @@ OCTULIP_API void octulip_ecs_dispatch_system(
         size_t rem = arena->component_count;
         for (octulip::core::BankPayload* bank : arena->banks) {
             if (rem == 0) break;
-            uint8_t* base = reinterpret_cast<uint8_t*>(bank->data);
+            auto* base = reinterpret_cast<uint8_t*>(bank->data);
             const size_t in_bank = std::min(rem, per_bank);
             for (size_t off = 0; off < in_bank; off += chunk) {
                 const size_t cnt = std::min(chunk, in_bank - off);
-                contexts.push_back(ChunkCtx{ base + off * csz,
-                                             static_cast<uint32_t>(cnt),
-                                             func,
-                                             &remaining_tasks });
+                contexts.emplace_back(base + off * csz,
+                                      static_cast<uint32_t>(cnt),
+                                      func,
+                                      &remaining_tasks);
             }
             rem -= in_bank;
         }
@@ -588,12 +589,12 @@ OCTULIP_API void octulip_get_core_stats(OctulipHandle handle, OctulipRuntimeHand
     out_stats->sentinel_isolations = 0;
 
     if (handle) {
-        auto* ctx = static_cast<OctulipRuntimeContext*>(handle);
+        const auto* ctx = static_cast<const OctulipRuntimeContext*>(handle);
         out_stats->total_processed_packets = ctx->processed_count.load(std::memory_order_relaxed);
     }
 
     if (rt) {
-        auto* runtime = static_cast<octulip::core::WorkStealingRuntime*>(rt);
+        const auto* runtime = static_cast<const octulip::core::WorkStealingRuntime*>(rt);
         octulip::core::RuntimeStats cpp_stats = runtime->get_stats();
 
         out_stats->total_tasks_executed = cpp_stats.total_tasks_executed;
@@ -618,7 +619,7 @@ OCTULIP_API void octulip_bloom_add(OctulipBloomHandle bloom, uint64_t signature)
 }
 
 OCTULIP_API bool octulip_bloom_check(OctulipBloomHandle bloom, uint64_t signature) {
-    auto* bf = static_cast<octulip::security::AdaptiveBloomFilter*>(bloom);
+    const auto* bf = static_cast<const octulip::security::AdaptiveBloomFilter*>(bloom);
     return bf ? bf->maybe_contains(signature) : false;
 }
 
@@ -649,7 +650,7 @@ OCTULIP_API void octulip_gpu_dispatch(OctulipGpuHandle gpu) {
 }
 
 OCTULIP_API uint32_t octulip_gpu_get_block_count(OctulipGpuHandle gpu) {
-    auto* disp = static_cast<octulip::gpu::GpuDispatcher*>(gpu);
+    const auto* disp = static_cast<const octulip::gpu::GpuDispatcher*>(gpu);
     return disp ? disp->get_command_buffer().block_count : 0;
 }
 
@@ -667,9 +668,10 @@ OCTULIP_API OctulipCoreEngineHandle octulip_core_engine_create(const OctulipCore
         cpp_cfg.enable_crash_protection = (cfg->enable_crash_protection != 0);
         cpp_cfg.enable_rt_guard         = (cfg->enable_rt_guard != 0);
         cpp_cfg.boost_worker_priority   = (cfg->boost_worker_priority != 0);
-        if (cfg->idle_policy == 0)      cpp_cfg.idle_policy = octulip::core::IdlePolicy::Hot;
-        else if (cfg->idle_policy == 2) cpp_cfg.idle_policy = octulip::core::IdlePolicy::Eco;
-        else                            cpp_cfg.idle_policy = octulip::core::IdlePolicy::Adaptive;
+        using enum octulip::core::IdlePolicy;
+        if (cfg->idle_policy == 0)      cpp_cfg.idle_policy = Hot;
+        else if (cfg->idle_policy == 2) cpp_cfg.idle_policy = Eco;
+        else                            cpp_cfg.idle_policy = Adaptive;
         if (cfg->duckdb_path && cfg->duckdb_path[0] != '\0') {
             cpp_cfg.duckdb.db_path = cfg->duckdb_path;
         }
@@ -679,7 +681,7 @@ OCTULIP_API OctulipCoreEngineHandle octulip_core_engine_create(const OctulipCore
     }
 
     auto eng_res = create_object<octulip::runtime::CoreRuntimeEngine>(std::move(cpp_cfg));
-    if (!eng_res) [[unlikely]] return nullptr;
+    if (!eng_res.has_value()) [[unlikely]] return nullptr;
 
     auto* eng = eng_res.value();
     if (!eng->initialize()) {

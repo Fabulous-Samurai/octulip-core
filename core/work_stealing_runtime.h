@@ -146,8 +146,6 @@ public:
         : workers_(num_workers),
           deques_(num_workers),
           inboxes_(num_workers),
-          running_(false),
-          next_worker_(0),
           pin_cores_(pin_cores),
           idle_policy_(idle_policy),
           boost_worker_priority_(boost_worker_priority) {
@@ -217,7 +215,7 @@ public:
             ? ch::steady_clock::time_point::max()
             : ch::steady_clock::now() + ch::nanoseconds(timeout_ns);
 
-        const uint32_t n = static_cast<uint32_t>(workers_.size());
+        const auto n = static_cast<uint32_t>(workers_.size());
 
         const auto all_empty = [&]() noexcept {
             for (uint32_t i = 0; i < n; ++i) {
@@ -320,7 +318,7 @@ private:
     }
 
     bool try_steal_task(uint32_t worker_id, uint32_t& steal_rot, OctulipTask& task) {
-        const uint32_t n = static_cast<uint32_t>(workers_.size());
+        const auto n = static_cast<uint32_t>(workers_.size());
         if (n <= 1) return false;
         const uint32_t start = ++steal_rot;
         for (uint32_t i = 0; i < n; ++i) {
@@ -421,8 +419,8 @@ private:
     std::vector<std::thread> workers_;
     std::vector<std::unique_ptr<ChaseLevDeque>> deques_;
     std::vector<std::unique_ptr<Inbox>> inboxes_;
-    std::atomic<bool> running_;
-    std::atomic<uint32_t> next_worker_;
+    std::atomic<bool> running_{false};
+    std::atomic<uint32_t> next_worker_{0};
 
     bool       pin_cores_;
     IdlePolicy idle_policy_;

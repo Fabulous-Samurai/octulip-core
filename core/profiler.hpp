@@ -82,6 +82,7 @@ public:
             auto buf = std::make_unique<ThreadBuffer>();
             buf->thread_id = idx;
             std::strncpy(buf->name, name, 31);
+            buf->name[31] = '\0';
             ThreadBuffer* raw = buf.get();
             get().thread_buffers_[idx] = std::move(buf);
             current_thread_buffer_ = raw;
@@ -119,9 +120,9 @@ public:
                 if (!first_event) output << ",";
                 first_event = false;
 
-                output << "{\"name\":\"" << evt.name << "\","
-                       << "\"cat\":\"" << evt.category << "\","
-                       << "\"ph\":\"X\","
+                output << R"({"name":")" << evt.name << R"(",)"
+                       << R"("cat":")" << evt.category << R"(",)"
+                       << R"("ph":"X",)"
                        << "\"ts\":" << (evt.start_us - start_time_) << ","
                        << "\"dur\":" << (evt.end_us - evt.start_us) << ","
                        << "\"pid\":1,"

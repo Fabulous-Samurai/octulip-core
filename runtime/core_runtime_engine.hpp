@@ -169,7 +169,7 @@ class CoreRuntimeEngine {
     bool inspect_and_defend_pool(uint8_t pool_id, bool anomaly_detected) noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
         if (anomaly_detected) {
-            const uint8_t bit = static_cast<uint8_t>(1u << pool_id);
+            const auto bit = static_cast<uint8_t>(1u << pool_id);
             const uint8_t prev =
                 std::atomic_ref<uint8_t>(quarantined_mask_).fetch_or(bit, std::memory_order_acq_rel);
             sentinel_.poison_center(pool_id);
@@ -193,7 +193,7 @@ class CoreRuntimeEngine {
 
     bool heal_pool(uint8_t pool_id) noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
-        const uint8_t bit = static_cast<uint8_t>(1u << pool_id);
+        const auto bit = static_cast<uint8_t>(1u << pool_id);
         const uint8_t prev = std::atomic_ref<uint8_t>(quarantined_mask_)
                                  .fetch_and(static_cast<uint8_t>(~bit), std::memory_order_acq_rel);
         if ((prev & bit) == 0u) return false;
@@ -290,11 +290,12 @@ class CoreRuntimeEngine {
     }
 
     [[nodiscard]] TuningProfile active_tuning_profile() const noexcept {
+        using enum core::IdlePolicy;
         static constexpr std::array<TuningProfile, kNumTuningArms> kProfiles{{
-            {128,  core::IdlePolicy::Hot},
-            {256,  core::IdlePolicy::Adaptive},
-            {512,  core::IdlePolicy::Adaptive},
-            {1024, core::IdlePolicy::Eco}
+            {128,  Hot},
+            {256,  Adaptive},
+            {512,  Adaptive},
+            {1024, Eco}
         }};
         return kProfiles[static_cast<size_t>(current_arm_) % kNumTuningArms];
     }

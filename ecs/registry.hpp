@@ -152,8 +152,8 @@ public:
             arena.banks.push_back(bank);
         }
 
-        const size_t slot = size_t(entity_index);
-        uint8_t* base = reinterpret_cast<uint8_t*>(arena.banks[slot / per_bank]->data);
+        const auto slot = size_t(entity_index);
+        auto* base = reinterpret_cast<uint8_t*>(arena.banks[slot / per_bank]->data);
         const size_t off = (slot % per_bank) * size_t(size);
         std::memcpy(base + off, data, size);
 

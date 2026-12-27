@@ -232,7 +232,7 @@ class DuckDBTelemetryBridge {
     }
 
     private:
-    void pin_cold_thread() noexcept {
+    void pin_cold_thread() const noexcept {
         #if defined(_WIN32)
         ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         if (cfg_.cold_core_id >= 0 && cfg_.cold_core_id < 64) {

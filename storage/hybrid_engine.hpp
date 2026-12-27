@@ -4,6 +4,7 @@
 #include "../ai/contextual_bandit.hpp"
 #include "../protocol/reorder_buffer.hpp"
 #include <string>
+#include <string_view>
 #include <vector>
 #include <memory>
 #include <iostream>
@@ -67,7 +68,7 @@ public:
     }
 
     // Sorgulama fonksiyonu (SQL tabanlı)
-    [[nodiscard]] QueryResult execute_query(const std::string& sql) {
+    [[nodiscard]] QueryResult execute_query(std::string_view sql) {
         total_reads_++;
         QueryResult res;
 
