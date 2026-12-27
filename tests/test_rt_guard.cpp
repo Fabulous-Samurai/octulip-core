@@ -20,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <thread>
 
@@ -166,4 +167,56 @@ TEST(RtGuard, NowNsMonotonic) {
     const uint64_t elapsed = t1 - t0;
     EXPECT_GT(elapsed, 1'000'000ull);
     EXPECT_LT(elapsed, 1'000'000'000ull);
+}
+
+TEST(RtGuard, NullPointerArguments) {
+    EXPECT_EQ(octulip_rt_probe_environment(nullptr), -1);
+    EXPECT_EQ(octulip_rt_clock_begin(nullptr), -1);
+
+    uint64_t end = 0;
+    OctulipRtDiagnosis diag{};
+    EXPECT_EQ(octulip_rt_clock_end(0, nullptr, &diag), -1);
+    EXPECT_EQ(octulip_rt_clock_end(0, &end, nullptr), -1);
+    EXPECT_EQ(octulip_rt_clock_end(0, nullptr, nullptr), -1);
+    EXPECT_EQ(end, 0u);
+    EXPECT_EQ(diag.verdict[0], '\0');
+
+    EXPECT_EQ(octulip_rt_fingerprint_json(nullptr, 128), -1);
+}
+
+TEST(RtGuard, ClockEndVerdictBranches) {
+    // start low + end low => nominal
+    uint64_t end_nominal = 0;
+    OctulipRtDiagnosis diag_nominal{};
+    ASSERT_EQ(octulip_rt_clock_end(0, &end_nominal, &diag_nominal), 0);
+    EXPECT_STREQ(diag_nominal.verdict, "nominal");
+    EXPECT_EQ(diag_nominal.ramp_detected, 0);
+    EXPECT_EQ(diag_nominal.cap_detected, 0);
+
+    // start high + measured end low => ramp-boosted
+    uint64_t end_ramp = 0;
+    OctulipRtDiagnosis diag_ramp{};
+    ASSERT_EQ(octulip_rt_clock_end(std::numeric_limits<uint64_t>::max(),
+                                   &end_ramp, &diag_ramp), 0);
+    EXPECT_STREQ(diag_ramp.verdict, "ramp-boosted");
+    EXPECT_EQ(diag_ramp.ramp_detected, 1);
+    EXPECT_EQ(diag_ramp.cap_detected, 0);
+}
+
+TEST(RtGuard, FingerprintJsonInvalidArguments) {
+    char buf[1024];
+    std::memset(buf, 0x5A, sizeof(buf));
+
+    // cap == 0 rejected before touching the buffer
+    EXPECT_EQ(octulip_rt_fingerprint_json(buf, 0), -1);
+    EXPECT_EQ(static_cast<unsigned char>(buf[0]), 0x5Au);
+
+    // valid pointer but insufficient buffer => -2
+    char tiny[1] = {'X'};
+    EXPECT_EQ(octulip_rt_fingerprint_json(tiny, sizeof(tiny)), -2);
+    EXPECT_EQ(tiny[0], '\0');
+
+    // boundary: exact-fit-ish too small still rejected
+    char small[8] = {};
+    EXPECT_EQ(octulip_rt_fingerprint_json(small, sizeof(small)), -2);
 }

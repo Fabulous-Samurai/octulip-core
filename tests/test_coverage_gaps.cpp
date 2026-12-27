@@ -3,12 +3,18 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "core/cellular_allocator.hpp"
 #include "core/chase_lev_deque.h"
+#include "core/profiler.hpp"
 #include "core/work_stealing_runtime.h"
 #include "ecs/registry.hpp"
 #include "include/telemetry/octulip_trace.h"
@@ -618,4 +624,265 @@ TEST(CoverageGapsTest, CellularAllocatorInflateDeflateAndEdges) {
     EXPECT_EQ(alloc.get_capacity(), 128u);
     EXPECT_TRUE(alloc.deflate(64));
     EXPECT_EQ(alloc.get_capacity(), 64u);
+}
+
+TEST(CoverageGapsTest, ProfilerEmptyAndOpenFailurePaths) {
+    using namespace octulip::core;
+
+    auto& prof = Profiler::get();
+    const std::string path = "octulip_coverage_gaps_empty_trace.json";
+    std::remove(path.c_str());
+
+    // end_profile while inactive returns immediately without creating a file.
+    prof.end_profile(path.c_str());
+    EXPECT_FALSE(std::filesystem::exists(path));
+
+    // begin_profile then end_profile with zero registered threads/events writes "[]".
+    prof.begin_profile(path.c_str());
+    prof.end_profile(path.c_str());
+    EXPECT_TRUE(std::filesystem::exists(path));
+    {
+        std::ifstream in(path);
+        std::string content((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+        EXPECT_EQ(content, "[]");
+    }
+    std::remove(path.c_str());
+
+    // end_profile again while inactive is a no-op.
+    prof.end_profile(path.c_str());
+    EXPECT_FALSE(std::filesystem::exists(path));
+
+    // begin_profile then end_profile with an unopenable path exercises the early return.
+    prof.begin_profile(path.c_str());
+    prof.end_profile("C:\\octulip\\__octulip_missing_dir_coverage__\\trace.json");
+    EXPECT_FALSE(std::filesystem::exists(path));
+    prof.end_profile(path.c_str());
+}
+
+TEST(CoverageGapsTest, ProfilerRecordingThreadsAndCachedBuffer) {
+    using namespace octulip::core;
+
+    auto& prof = Profiler::get();
+    const std::string path = "octulip_coverage_gaps_recording_trace.json";
+    std::remove(path.c_str());
+
+    // Cached thread buffer path (already registered by earlier test) + null name path.
+    ThreadBuffer& main_buf = Profiler::register_thread(nullptr);
+    ThreadBuffer& main_buf_cached = Profiler::register_thread("ignored-name");
+    EXPECT_EQ(&main_buf, &main_buf_cached);
+    EXPECT_EQ(main_buf.thread_id, 0u);
+
+    prof.begin_profile(path.c_str());
+    prof.begin_profile(path.c_str()); // active exchange true -> early return
+
+    {
+        ScopeTimer default_cat("prof_event_a");
+        ScopeTimer custom_cat("prof_event_b", "custom_cat");
+        (void)default_cat;
+        (void)custom_cat;
+    }
+
+    std::thread worker([&]() {
+        // Fresh thread registers its own buffer, long name exercises format_to_n truncation.
+        auto& wbuf = Profiler::register_thread(
+            "worker_thread_name_that_is_much_longer_than_the_31_byte_buffer");
+        EXPECT_NE(&wbuf, &main_buf);
+        EXPECT_EQ(wbuf.name.back(), '\0');
+        {
+            ScopeTimer wt("prof_worker_event", "worker_cat");
+            (void)wt;
+        }
+    });
+    worker.join();
+
+    // A thread that only registers (no events) exercises count == 0 in end_profile.
+    std::thread idle_thread([&]() {
+        auto& ibuf = Profiler::register_thread(nullptr);
+        EXPECT_EQ(ibuf.name[0], '\0');
+    });
+    idle_thread.join();
+
+    prof.end_profile(path.c_str());
+    prof.end_profile(path.c_str()); // inactive early return
+
+    std::ifstream in(path);
+    ASSERT_TRUE(in.is_open());
+    std::string content((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+    EXPECT_FALSE(content.empty());
+    EXPECT_EQ(content.front(), '[');
+    EXPECT_EQ(content.back(), ']');
+    EXPECT_NE(content.find("\"name\":\"prof_event_a\""), std::string::npos);
+    EXPECT_NE(content.find("\"name\":\"prof_event_b\""), std::string::npos);
+    EXPECT_NE(content.find("\"cat\":\"custom_cat\""), std::string::npos);
+    EXPECT_NE(content.find("\"name\":\"prof_worker_event\""), std::string::npos);
+    EXPECT_NE(content.find("\"cat\":\"worker_cat\""), std::string::npos);
+    EXPECT_NE(content.find("\"ph\":\"X\""), std::string::npos);
+    EXPECT_NE(content.find(','), std::string::npos); // >1 event exercises comma branch
+
+    in.close();
+    std::remove(path.c_str());
+}
+
+TEST(CoverageGapsTest, ProfilerThreadBufferOverflowEdge) {
+    using namespace octulip::core;
+
+    auto buf = std::make_unique<ThreadBuffer>();
+    buf->thread_id = 7;
+
+    buf->add_event("first", "cat", 10, 20);
+    ASSERT_EQ(buf->event_count.load(std::memory_order_relaxed), 1u);
+    EXPECT_STREQ(buf->events[0].name, "first");
+    EXPECT_STREQ(buf->events[0].category, "cat");
+    EXPECT_EQ(buf->events[0].start_us, 10);
+    EXPECT_EQ(buf->events[0].end_us, 20);
+    EXPECT_EQ(buf->events[0].thread_id, 7u);
+
+    // Force next add_event past the capacity guard (idx >= MAX_EVENTS_PER_THREAD).
+    buf->event_count.store(static_cast<uint32_t>(MAX_EVENTS_PER_THREAD),
+                           std::memory_order_relaxed);
+    buf->add_event("overflow", "cat", 30, 40);
+    EXPECT_EQ(buf->event_count.load(std::memory_order_relaxed),
+              static_cast<uint32_t>(MAX_EVENTS_PER_THREAD + 1));
+
+    // Existing event slot is untouched and no out-of-bounds write occurred.
+    EXPECT_STREQ(buf->events[0].name, "first");
+}
+
+TEST(CoverageGapsTest, DuckDBBridgeSummaryQueryAndAffinityPaths) {
+    using octulip::storage::DuckDBBridgeConfig;
+    using octulip::storage::DuckDBTelemetryBridge;
+    using octulip::storage::TelemetrySample;
+
+    // Successful start/query path while running; also exercises cold_core_id=0 affinity.
+    {
+        DuckDBBridgeConfig cfg{};
+        cfg.db_path = ":memory:";
+        cfg.ring_capacity = 16;
+        cfg.flush_batch_size = 4;
+        cfg.idle_sleep_ms = 1;
+        cfg.cold_core_id = 0;
+
+        DuckDBTelemetryBridge bridge(cfg);
+        ASSERT_TRUE(bridge.start());
+
+        // Empty table aggregate still returns one row -> ok == true with zeroed stats.
+        const auto empty_sum = bridge.query_recent_summary(5);
+        EXPECT_TRUE(empty_sum.ok);
+        EXPECT_DOUBLE_EQ(empty_sum.avg_p99_us, 0.0);
+        EXPECT_DOUBLE_EQ(empty_sum.avg_ram_utilization, 0.0);
+        EXPECT_EQ(empty_sum.total_isolations, 0u);
+        EXPECT_EQ(empty_sum.sample_count, 0u);
+
+        TelemetrySample a{};
+        a.timestamp_ns = 2;
+        a.p99_latency_us = 10.0f;
+        a.supervisor_active_bytes = 25;
+        a.supervisor_capacity_bytes = 100;
+        a.sentinel_isolations = 2;
+        TelemetrySample b{};
+        b.timestamp_ns = 1;
+        b.p99_latency_us = 20.0f;
+        b.supervisor_active_bytes = 50;
+        b.supervisor_capacity_bytes = 100;
+        b.sentinel_isolations = 5;
+
+        ASSERT_TRUE(bridge.push_sample(a));
+        ASSERT_TRUE(bridge.push_sample(b));
+        for (int i = 0; i < 2000 && bridge.persisted_count() < 2u; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_GE(bridge.persisted_count(), 2u);
+
+        const auto sum = bridge.query_recent_summary(10);
+        EXPECT_TRUE(sum.ok);
+        EXPECT_NEAR(sum.avg_p99_us, 15.0, 1e-4);
+        EXPECT_NEAR(sum.avg_ram_utilization, 0.375, 1e-4);
+        EXPECT_EQ(sum.total_isolations, 5u);
+        EXPECT_EQ(sum.sample_count, 2u);
+
+        // LIMIT 1 selects newest timestamp (a): ts_ns=2.
+        const auto latest = bridge.query_recent_summary(1);
+        EXPECT_TRUE(latest.ok);
+        EXPECT_NEAR(latest.avg_p99_us, 10.0, 1e-4);
+        EXPECT_NEAR(latest.avg_ram_utilization, 0.25, 1e-4);
+        EXPECT_EQ(latest.total_isolations, 2u);
+        EXPECT_EQ(latest.sample_count, 1u);
+
+        bridge.stop();
+        EXPECT_FALSE(bridge.query_recent_summary(10).ok);
+    }
+
+    // cold_core_id >= 64 (Windows affinity range guard) / out-of-range Linux core.
+    {
+        DuckDBBridgeConfig cfg{};
+        cfg.db_path = ":memory:";
+        cfg.ring_capacity = 8;
+        cfg.flush_batch_size = 2;
+        cfg.idle_sleep_ms = 1;
+        cfg.cold_core_id = 100;
+
+        DuckDBTelemetryBridge bridge(cfg);
+        ASSERT_TRUE(bridge.start());
+        ASSERT_TRUE(bridge.push_sample(TelemetrySample{}));
+        for (int i = 0; i < 2000 && bridge.persisted_count() < 1u; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT_GE(bridge.persisted_count(), 1u);
+        bridge.stop();
+    }
+
+    // Invalid memory_limit causes the SQL setup loop to fail and clean up.
+    {
+        DuckDBBridgeConfig cfg{};
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = "this_is_not_a_valid_memory_limit";
+        cfg.ring_capacity = 4;
+        cfg.flush_batch_size = 2;
+        cfg.idle_sleep_ms = 1;
+
+        DuckDBTelemetryBridge bridge(cfg);
+        EXPECT_FALSE(bridge.start());
+        bridge.stop();
+        EXPECT_EQ(bridge.persisted_count(), 0u);
+    }
+}
+
+TEST(CoverageGapsTest, ProfilerThreadFallbackExhaustion) {
+    using namespace octulip::core;
+
+    // Ensure the main thread occupies slot 0 so spawned threads never legitimately get id 0.
+    ThreadBuffer& main_buf = Profiler::register_thread("fallback_main");
+    EXPECT_EQ(main_buf.thread_id, 0u);
+
+    // MAX_THREADS == 64; spawn enough fresh threads to exhaust all slots and hit fallback.
+    std::atomic<int> fallback_hits{0};
+    std::atomic<int> unique_slots{0};
+    std::vector<uint32_t> ids(66, 0);
+
+    for (size_t i = 0; i < ids.size(); ++i) {
+        std::thread t([&, i]() {
+            ThreadBuffer& b = Profiler::register_thread("slot_consumer");
+            ids[i] = b.thread_id;
+            if (b.thread_id == 0u) {
+                fallback_hits.fetch_add(1, std::memory_order_relaxed);
+            }
+            // Cached lookup on the fallback thread also exercises the cache branch.
+            ThreadBuffer& again = Profiler::register_thread("slot_consumer_cached");
+            EXPECT_EQ(&again, &b);
+        });
+        t.join();
+    }
+
+    for (uint32_t id : ids) {
+        if (id != 0u) {
+            unique_slots.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    EXPECT_GT(fallback_hits.load(), 0);
+    // Valid slots are unique and at most 63 (slot 0 is main).
+    std::unordered_set<uint32_t> unique_ids(ids.begin(), ids.end());
+    EXPECT_LE(unique_ids.size(), 65u);
+    EXPECT_GE(unique_slots.load(), 1);
 }
