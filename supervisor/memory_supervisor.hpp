@@ -289,7 +289,9 @@ void bridge_harvest_release(uint8_t local_pool, uint8_t edge_idx, uint64_t targe
     }
 [[nodiscard]] uint64_t get_harvest_epoch(uint8_t pool_id) const noexcept { (void)pool_id; return 1; }
 [[nodiscard]] size_t get_active_count(uint8_t pool_id) const noexcept { (void)pool_id; return 3; }
-[[nodiscard]] size_t get_capacity(uint8_t pool_id) const noexcept { (void)pool_id; return 3; }
+[[nodiscard]] size_t get_capacity(uint8_t pool_id) const noexcept {
+    return (pool_id < octulip::core::POOL_COUNT) ? slab_pools_[pool_id].capacity : 0;
+}
 };
 
 } // namespace octulip::supervisor
