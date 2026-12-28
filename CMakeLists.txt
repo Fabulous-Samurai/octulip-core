@@ -735,27 +735,31 @@ if(BUILD_TESTING AND GTest_FOUND)
     target_link_libraries(test_SecurityHTTPServer PRIVATE ws2_32)
   endif()
 
-  add_executable(test_SecurityWSBridge tests/test_ws_bridge_security.cpp)
-  target_include_directories(test_SecurityWSBridge PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(test_SecurityWSBridge PRIVATE
-      octulip_compiler_flags GTest::gtest GTest::gtest_main)
-  if(WIN32)
-    target_link_libraries(test_SecurityWSBridge PRIVATE ws2_32 winmm)
-  else()
-    target_link_libraries(test_SecurityWSBridge PRIVATE pthread)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/ws_telemetry_bridge/ws_telemetry_bridge.cpp")
+    add_executable(test_SecurityWSBridge tests/test_ws_bridge_security.cpp)
+    target_include_directories(test_SecurityWSBridge PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(test_SecurityWSBridge PRIVATE
+        octulip_compiler_flags GTest::gtest GTest::gtest_main)
+    if(WIN32)
+      target_link_libraries(test_SecurityWSBridge PRIVATE ws2_32 winmm)
+    else()
+      target_link_libraries(test_SecurityWSBridge PRIVATE pthread)
+    endif()
+    add_test(NAME SecurityWSBridge COMMAND test_SecurityWSBridge)
   endif()
-  add_test(NAME SecurityWSBridge COMMAND test_SecurityWSBridge)
 
-  add_executable(test_SecurityCliCapi tests/test_cli_capi_security.cpp)
-  target_include_directories(test_SecurityCliCapi PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(test_SecurityCliCapi PRIVATE
-      octulip octulip_compiler_flags GTest::gtest)
-  if(NOT WIN32)
-    target_link_libraries(test_SecurityCliCapi PRIVATE pthread)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
+    add_executable(test_SecurityCliCapi tests/test_cli_capi_security.cpp)
+    target_include_directories(test_SecurityCliCapi PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(test_SecurityCliCapi PRIVATE
+        octulip octulip_compiler_flags GTest::gtest)
+    if(NOT WIN32)
+      target_link_libraries(test_SecurityCliCapi PRIVATE pthread)
+    endif()
+    add_test(NAME SecurityCliCapi COMMAND test_SecurityCliCapi)
   endif()
-  add_test(NAME SecurityCliCapi COMMAND test_SecurityCliCapi)
 
   # --- Cross-process shared-memory IPC & arena-backed ChaseLev tests ---
   add_executable(test_ShmIpc tests/test_shm_ipc.cpp)
@@ -789,7 +793,7 @@ if(BUILD_TESTING AND GTest_FOUND)
   if(TEST PetalSlab)
     set_tests_properties(PetalSlab PROPERTIES LABELS "fast")
   endif()
-  set_tests_properties(
+  foreach(_fast_t
       CAPI RtGuard Bandit SIMDMath SecureCell Obfuscation
       Hypercube AtomicSupervisor TrenchWarfare CellularAllocator SentinelTCell
       CoreStats FractalEcs BloomFilter GpuDispatch V140Consolidation
@@ -797,9 +801,11 @@ if(BUILD_TESTING AND GTest_FOUND)
       CoverageGaps SecurityModels SecurityHTTPServer SecurityWSBridge SecurityCliCapi ShmIpc
       sprint1_verification sprint2_supervisor_tests
       Sprint4Simd Sprint5Inference Sprint7Ecs Sprint8SecureCell Sprint9Reorder
-      OctulipCore HybridStorage
-      PROPERTIES LABELS "fast"
-  )
+      OctulipCore HybridStorage)
+    if(TEST ${_fast_t})
+      set_tests_properties(${_fast_t} PROPERTIES LABELS "fast")
+    endif()
+  endforeach()
 
   set_tests_properties(
       CoreRuntimeDuckDB BachEngine MaestroPetri Rwkv7Engine
@@ -959,7 +965,11 @@ cmake_dependent_option(
 )
 
 if(OCTULIP_EXT_FLIGHT_TELEMETRY)
-  add_subdirectory(extensions/flight_telemetry)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/extensions/flight_telemetry/CMakeLists.txt")
+    add_subdirectory(extensions/flight_telemetry)
+  else()
+    message(STATUS "extensions/flight_telemetry not present (public octulip-core); skipping.")
+  endif()
 endif()
 
 

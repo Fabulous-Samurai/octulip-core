@@ -143,12 +143,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          EXT_FLAG="${{ matrix.ext_flag }}"
+          EXT_TEST_FLAG="${{ matrix.ext_test_flag }}"
+          if [ ! -f extensions/flight_telemetry/CMakeLists.txt ]; then
+            echo "extensions/flight_telemetry absent (public octulip-core); forcing OFF"
+            EXT_FLAG="OFF"
+            EXT_TEST_FLAG="OFF"
+          fi
           cmake -S . -B ${{ matrix.build_dir }} -G Ninja \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=ON \
-            -DOCTULIP_EXT_FLIGHT_TELEMETRY=${{ matrix.ext_flag }} \
-            -DOCTULIP_EXT_FLIGHT_TELEMETRY_TESTS=${{ matrix.ext_test_flag }}
+            -DOCTULIP_EXT_FLIGHT_TELEMETRY="${EXT_FLAG}" \
+            -DOCTULIP_EXT_FLIGHT_TELEMETRY_TESTS="${EXT_TEST_FLAG}"
 
       - name: Build
         run: cmake --build ${{ matrix.build_dir }} --parallel

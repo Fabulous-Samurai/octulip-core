@@ -25,7 +25,12 @@
 #include "protocol/reorder_buffer.hpp"
 #include "runtime/core_runtime_engine.hpp"
 #include "security/adaptive_bloom_filter.hpp"
+#if __has_include("security/license_manager.hpp")
+#define OCTULIP_HAS_LICENSE_MANAGER_HEADER 1
 #include "security/license_manager.hpp"
+#else
+#define OCTULIP_HAS_LICENSE_MANAGER_HEADER 0
+#endif
 #include "security/tagged_pointer.hpp"
 #include "storage/async_db_pump.hpp"
 #include "storage/duckdb_telemetry_bridge.hpp"
@@ -235,6 +240,7 @@ TEST(CoverageGapsTest, EpochGuardGrainHarvestBackoff) {
     octulip::supervisor::EpochGuard::release_harvest_lossless(*sup, 0);
 }
 
+#if OCTULIP_HAS_LICENSE_MANAGER_HEADER
 TEST(CoverageGapsTest, LicenseManagerRoundtripAndRejects) {
     using octulip::security::LicenseManager;
 
@@ -267,6 +273,7 @@ TEST(CoverageGapsTest, LicenseManagerRoundtripAndRejects) {
     EXPECT_FALSE(LicenseManager::verify_full("OCTU-FOO-1234567890123456").valid);
     EXPECT_FALSE(LicenseManager::verify_full("OCTU-IND-1234567890123").valid);
 }
+#endif
 
 TEST(CoverageGapsTest, AsyncDBPumpStartPushStop) {
     octulip::storage::HybridDatabaseEngine db;
