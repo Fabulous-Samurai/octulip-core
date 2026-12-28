@@ -219,6 +219,9 @@ jobs:
         run: |
           set -euo pipefail
           cd specs
+          if [ ! -f tla2tools.jar ]; then
+            curl -fsSL -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
+          fi
 
           run_positive() {
             local name="$1" cfg="$2" tla="$3"
