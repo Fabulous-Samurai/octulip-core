@@ -18,6 +18,13 @@ set(CMAKE_C_STANDARD 23)
 
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+# Subproject-friendly defaults (zero-friction FetchContent / add_subdirectory)
+option(OCTULIP_ENABLE_DUCKDB "Enable DuckDB telemetry bridge" ON)
+option(OCTULIP_BUILD_TESTS "Build Octulip test suite" ${PROJECT_IS_TOP_LEVEL})
+option(OCTULIP_BUILD_BENCHMARKS "Build Octulip benchmarks" ${PROJECT_IS_TOP_LEVEL})
+option(OCTULIP_BUILD_EXAMPLES "Build Octulip examples" ${PROJECT_IS_TOP_LEVEL})
+option(OCTULIP_BUILD_BACH "Build Bach Neuro-Symbolic Engine & Tools" ${PROJECT_IS_TOP_LEVEL})
+
 
 
 # clangd / IDE integration: compile commands JSON (Ninja/Make generator)
@@ -140,7 +147,11 @@ else()
 
   else()
 
-    message(FATAL_ERROR "Google Highway (hwy) bulunamadi! Lutfen vcpkg veya MSYS2 uzerinden kurun.")
+    if(OCTULIP_BUILD_TESTS OR OCTULIP_BUILD_BENCHMARKS OR OCTULIP_BUILD_EXAMPLES)
+      message(FATAL_ERROR "Google Highway (hwy) bulunamadi! Lutfen vcpkg veya MSYS2 uzerinden kurun.")
+    else()
+      message(STATUS "Google Highway (hwy) not found; skipping (not required for octulip::core).")
+    endif()
 
   endif()
 
@@ -165,9 +176,10 @@ if(TARGET SQLite::SQLite3 AND NOT TARGET SQLite3::SQLite3)
   add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
 endif()
 
-find_library(DUCKDB_LIB NAMES duckdb REQUIRED)
-
-find_path(DUCKDB_INCLUDE_DIR NAMES duckdb.h)
+if(OCTULIP_ENABLE_DUCKDB)
+  find_library(DUCKDB_LIB NAMES duckdb REQUIRED)
+  find_path(DUCKDB_INCLUDE_DIR NAMES duckdb.h)
+endif()
 
 
 
@@ -266,6 +278,8 @@ add_library(octulip SHARED
 
 )
 
+add_library(octulip::core ALIAS octulip)
+
 
 
 target_include_directories(octulip
@@ -284,7 +298,7 @@ target_include_directories(octulip
 
 
 
-if(DUCKDB_INCLUDE_DIR)
+if(OCTULIP_ENABLE_DUCKDB AND DUCKDB_INCLUDE_DIR)
 
   target_include_directories(octulip PUBLIC $<BUILD_INTERFACE:${DUCKDB_INCLUDE_DIR}>)
 
@@ -302,7 +316,7 @@ target_link_libraries(octulip
 
     PUBLIC
 
-        ${DUCKDB_LIB}
+        $<$<BOOL:${OCTULIP_ENABLE_DUCKDB}>:${DUCKDB_LIB}>
 
     PRIVATE
 
@@ -422,6 +436,7 @@ install(FILES
 
 # ---------------------------------------------------------------------------
 
+if(OCTULIP_BUILD_TESTS)
 include(CTest)
 
 find_package(GTest QUIET)
@@ -692,6 +707,7 @@ if(BUILD_TESTING AND GTest_FOUND)
   )
 
 endif()
+endif() # OCTULIP_BUILD_TESTS
 
 
 
@@ -701,11 +717,11 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-option(BUILD_BENCHMARKS "Build Octulip benchmarks" ON)
+option(BUILD_BENCHMARKS "Build Octulip benchmarks" ${OCTULIP_BUILD_BENCHMARKS})
 
 
 
-if(BUILD_BENCHMARKS)
+if(OCTULIP_BUILD_BENCHMARKS AND BUILD_BENCHMARKS)
 
   add_executable(benchmark_enterprise benchmarks/benchmark_suite_enterprise.cpp)
 
@@ -733,11 +749,11 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-option(BUILD_EXAMPLES "Build Octulip examples" ON)
+option(BUILD_EXAMPLES "Build Octulip examples" ${OCTULIP_BUILD_EXAMPLES})
 
 
 
-if(BUILD_EXAMPLES)
+if(OCTULIP_BUILD_EXAMPLES AND BUILD_EXAMPLES)
 
   add_executable(quickstart examples/quickstart.cpp)
 
@@ -805,10 +821,6 @@ endif()
 #    (Alpha-Beta + Petri Net + LinUCB) ve Harmonics (Mamba+RWKV) motorumuz kondu.
 
 # ---------------------------------------------------------------------------
-
-option(OCTULIP_BUILD_BACH "Build Bach Neuro-Symbolic Engine & Tools" ON)
-
-
 
 if(OCTULIP_BUILD_BACH)
 
