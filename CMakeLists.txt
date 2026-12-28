@@ -782,19 +782,8 @@ endif()
 # ---------------------------------------------------------------------------
 # 9. OPTIONAL EXTENSIONS (v2.3.0: default OFF, zero impact on octulip-core)
 # ---------------------------------------------------------------------------
-include(CMakeDependentOption)
-option(OCTULIP_EXT_FLIGHT_TELEMETRY "Build optional flight telemetry extension" OFF)
-cmake_dependent_option(
-    OCTULIP_EXT_FLIGHT_TELEMETRY_TESTS
-    "Build tests for optional flight telemetry extension"
-    ON
-    "OCTULIP_EXT_FLIGHT_TELEMETRY;BUILD_TESTING"
-    OFF
-)
-
-if(OCTULIP_EXT_FLIGHT_TELEMETRY)
-  add_subdirectory(extensions/flight_telemetry)
-endif()
+# Commercial/optional extensions (e.g. flight_telemetry) live in the private
+# octulip monorepo and are excluded from the public octulip-core tree.
 
 
 

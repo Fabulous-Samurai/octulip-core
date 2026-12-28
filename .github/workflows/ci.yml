@@ -74,22 +74,9 @@ jobs:
         run: ctest --test-dir ${{ matrix.build_dir }} -LE wcet --output-on-failure
 
   arm64:
-    name: Linux ARM64 (ubuntu-24.04-arm · FlightTelemetry ${{ matrix.ext }})
+    name: Linux ARM64 (ubuntu-24.04-arm · Core Release)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - ext: "OFF"
-            build_dir: build-arm64-off
-            ext_flag: "OFF"
-            ext_test_flag: "OFF"
-          - ext: "ON"
-            build_dir: build-arm64-on
-            ext_flag: "ON"
-            ext_test_flag: "ON"
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -116,20 +103,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B ${{ matrix.build_dir }} -G Ninja \
+          cmake -S . -B build-arm64 -G Ninja \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=ON \
-            -DOCTULIP_EXT_FLIGHT_TELEMETRY=${{ matrix.ext_flag }} \
-            -DOCTULIP_EXT_FLIGHT_TELEMETRY_TESTS=${{ matrix.ext_test_flag }}
+            -DBUILD_TESTING=ON
 
       - name: Build
-        run: cmake --build ${{ matrix.build_dir }} --parallel
+        run: cmake --build build-arm64 --parallel
 
       - name: Test (exclude WCET)
         env:
           OCTULIP_WCET_SKIP_GATES: "1"
-        run: ctest --test-dir ${{ matrix.build_dir }} -LE wcet --output-on-failure
+        run: ctest --test-dir build-arm64 -LE wcet --output-on-failure
 
   sonarcloud:
     name: SonarCloud
