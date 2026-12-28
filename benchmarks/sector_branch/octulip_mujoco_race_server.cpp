@@ -1365,18 +1365,17 @@ int main(int argc, char** argv) {
                                   : (gust_timer > 0.0
                                          ? static_cast<uint16_t>(octulip::ext::flight::SampleFlags::EpochStart)
                                          : static_cast<uint16_t>(octulip::ext::flight::SampleFlags::None));
-                    const float px = static_cast<float>(d->qpos[0]);
-                    const float py = static_cast<float>(d->qpos[1]);
-                    const float pz = static_cast<float>(d->qpos[2]);
-                    const float lat_f = static_cast<float>(lat_ns);
-                    const float err_f = static_cast<float>(r.last_err_cm);
-                    const uint32_t q3 = octulip_stack.last_q3_mask;
-                    std::memcpy(s.payload + 0,  &px,    4);
-                    std::memcpy(s.payload + 4,  &py,    4);
-                    std::memcpy(s.payload + 8,  &pz,    4);
-                    std::memcpy(s.payload + 12, &lat_f, 4);
-                    std::memcpy(s.payload + 16, &err_f, 4);
-                    std::memcpy(s.payload + 20, &q3,    4);
+                    octulip::ext::flight::FlightPosePayload pose{};
+                    pose.pos_x = static_cast<float>(d->qpos[0]);
+                    pose.pos_y = static_cast<float>(d->qpos[1]);
+                    pose.pos_z = static_cast<float>(d->qpos[2]);
+                    pose.latency_ns = static_cast<float>(lat_ns);
+                    pose.cross_track_cm = static_cast<float>(r.last_err_cm);
+                    pose.q3_edge_mask = octulip_stack.last_q3_mask;
+                    pose.speed_mps = static_cast<float>(norm3(d->qvel));
+                    pose.missed_deadlines = r.missed_deadlines;
+                    s.reserved = octulip::ext::flight::kPayloadSchemaFlightPose;
+                    std::memcpy(s.payload, &pose, sizeof(pose));
                     (void)flight_recorder.record(s);
                     if (((step_idx + 1ULL) & 511ULL) == 0ULL || (step_idx + 1ULL == max_steps)) {
                         (void)flight_recorder.drain_to_cold();
@@ -1582,7 +1581,7 @@ int main(int argc, char** argv) {
             octulip::ext::flight::CrashDumper dumper;
             if (dumper.open_file(dump_path.c_str())) {
                 const std::size_t written =
-                    flight_recorder.dump_blackbox(dumper, tsc_freq_hz);
+                    flight_recorder.dump_blackbox_chunked(dumper, tsc_freq_hz);
                 dumper.close();
                 std::printf("[FLIGHT RECORDER] sent=%llu persisted=%llu dropped=%llu bb=%zu/%llu | dump=%s (%zu B)\n",
                             (unsigned long long)flight_recorder.sent_count(),
