@@ -11,6 +11,7 @@
 // 2 P-core main thread'e kalir.
 // ============================================================================
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 #include <algorithm>
@@ -40,7 +41,7 @@ struct CpuTopology {
 #if defined(_WIN32)
 inline uint32_t first_set_bit(uint64_t mask) noexcept {
     for (uint32_t b = 0; b < 64; ++b) {
-        if (mask & (1ull << b)) return b;
+        if (mask & (1ULL << b)) return b;
     }
     return 0;
 }
@@ -59,10 +60,13 @@ inline CpuTopology detect_cpu_topology() {
     DWORD len = 0;
     GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
     if (len == 0) return t;
-    std::vector<uint8_t> buf(len);
+    const size_t elem_count =
+        (static_cast<size_t>(len) + sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) - 1) /
+        sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
+    std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX> buf(elem_count);
     if (!GetLogicalProcessorInformationEx(
             RelationProcessorCore,
-            reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data()),
+            buf.data(),
             &len)) {
         return t;
     }
@@ -71,21 +75,20 @@ inline CpuTopology detect_cpu_topology() {
     std::vector<CoreRep> cores;
     uint32_t logical_total = 0;
 
-    const auto* entry =
-        reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data());
-    const uint8_t* end = buf.data() + len;
-    while (reinterpret_cast<const uint8_t*>(entry) < end) {
-        const auto* entry_bytes = reinterpret_cast<const uint8_t*>(entry);
-        const size_t remaining = static_cast<size_t>(end - entry_bytes);
-        if (remaining < sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) ||
-            entry->Size == 0 ||
+    const auto* base = static_cast<const std::byte*>(static_cast<const void*>(buf.data()));
+    size_t offset = 0;
+    const auto total_bytes = static_cast<size_t>(len);
+    while (offset + sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) <= total_bytes) {
+        const auto remaining = total_bytes - offset;
+        const auto* entry = static_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
+            static_cast<const void*>(base + offset));
+        if (entry->Size == 0 ||
             static_cast<size_t>(entry->Size) > remaining) {
             break;
         }
-        const auto* next_entry = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
-            entry_bytes + entry->Size);
+        const size_t step = entry->Size;
         if (entry->Relationship != RelationProcessorCore) {
-            entry = next_entry;
+            offset += step;
             continue;
         }
         const WORD group_count = entry->Processor.GroupCount;
@@ -99,16 +102,16 @@ inline CpuTopology detect_cpu_topology() {
             logical_total += bits;
             t.smt_present = t.smt_present || (bits > 1);
         }
-        entry = next_entry;
+        offset += step;
     }
 
     t.num_physical = static_cast<uint32_t>(cores.size());
     t.num_logical  = logical_total ? logical_total : t.num_physical;
 
-    std::stable_sort(cores.begin(), cores.end(),
-                     [](const CoreRep& a, const CoreRep& b) {
-                         return a.eclass < b.eclass;
-                     });
+    std::ranges::stable_sort(cores,
+                             [](const CoreRep& a, const CoreRep& b) {
+                                 return a.eclass < b.eclass;
+                             });
 
     uint32_t max_ec = 0;
     for (const auto& c : cores)

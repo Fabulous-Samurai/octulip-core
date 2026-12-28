@@ -26,6 +26,7 @@ private:
         std::atomic_flag& flag;
         explicit SpinGuard(std::atomic_flag& f) noexcept : flag(f) {
             while (flag.test_and_set(std::memory_order_acquire)) {
+                // Busy-wait until the spinlock is released.
             }
         }
         ~SpinGuard() noexcept { flag.clear(std::memory_order_release); }

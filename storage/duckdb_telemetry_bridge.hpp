@@ -202,7 +202,10 @@ class DuckDBTelemetryBridge {
                         }
                     }
                 }
-            } catch (...) {
+            } catch (const std::bad_alloc&) {
+                close_db_locked();
+                return false;
+            } catch (const std::format_error&) {
                 close_db_locked();
                 return false;
             }
@@ -214,7 +217,7 @@ class DuckDBTelemetryBridge {
         std::atomic_ref<uint32_t>(running_).store(1, std::memory_order_release);
         try {
             io_thread_ = std::jthread([this]() { io_worker_loop(); });
-        } catch (...) {
+        } catch (const std::system_error&) {
             std::atomic_ref<uint32_t>(running_).store(0, std::memory_order_release);
             #if OCTULIP_HAS_DUCKDB_C_API
             close_db_synchronized();
@@ -286,7 +289,7 @@ class DuckDBTelemetryBridge {
             }
             duckdb_destroy_result(&res);
             duckdb_disconnect(&qcon);
-        } catch (...) {
+        } catch (const std::exception&) {
             return out;
         }
         #else
@@ -397,7 +400,9 @@ class DuckDBTelemetryBridge {
                     });
                 }
             }
-        } catch (...) {
+        } catch (const std::bad_alloc&) {
+            return out;
+        } catch (const std::format_error&) {
             return out;
         }
         #else
@@ -513,13 +518,15 @@ class DuckDBTelemetryBridge {
                         ? static_cast<float>(static_cast<double>(s.supervisor_active_bytes) /
                                              static_cast<double>(s.supervisor_capacity_bytes))
                         : 0.0f;
-                    const float isol = static_cast<float>(s.sentinel_isolations);
-                    const double norm_sq =
-                        static_cast<double>(s.p99_latency_us) * static_cast<double>(s.p99_latency_us) +
-                        static_cast<double>(ram_util) * static_cast<double>(ram_util) +
-                        static_cast<double>(isol) * static_cast<double>(isol) +
-                        static_cast<double>(s.bandit_reward) * static_cast<double>(s.bandit_reward);
-                    if (!std::isfinite(norm_sq) || norm_sq <= 0.0) continue;
+                    const auto isol = static_cast<float>(s.sentinel_isolations);
+                    if (const double norm_sq =
+                            static_cast<double>(s.p99_latency_us) * static_cast<double>(s.p99_latency_us) +
+                            static_cast<double>(ram_util) * static_cast<double>(ram_util) +
+                            static_cast<double>(isol) * static_cast<double>(isol) +
+                            static_cast<double>(s.bandit_reward) * static_cast<double>(s.bandit_reward);
+                        !std::isfinite(norm_sq) || norm_sq <= 0.0) {
+                        continue;
+                    }
                     if (!values.empty()) values += ',';
                     values += std::format(
                         "({}, {}, {:.9g}, {:.9g}, [{:.9g}, {:.9g}, {:.9g}, {:.9g}]::FLOAT[4])",

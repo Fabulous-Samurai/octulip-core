@@ -68,7 +68,6 @@ public:
     // Non-owning constructor for zero-heap arena-backed deques (e.g. PinnedMemoryArena).
     explicit ChaseLevDeque(std::span<Cell> external_buffer)
         : buffer_mask_(external_buffer.size() - 1),
-          owned_buffer_(),
           buffer_(external_buffer.data()) {
         if (external_buffer.empty() || !std::has_single_bit(external_buffer.size())) {
             throw std::invalid_argument("External buffer size must be a power of 2");

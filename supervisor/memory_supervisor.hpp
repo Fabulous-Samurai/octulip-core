@@ -49,7 +49,7 @@ struct SlabPool {
 std::array<SlabPool, octulip::core::POOL_COUNT> slab_pools_{};
 bool arena_backed_{false};
 
-bool expand_pool_locked(SlabPool& pool, size_t num_banks_to_add) noexcept {
+bool expand_pool_locked(SlabPool& pool, size_t num_banks_to_add) const noexcept {
     const size_t cap = pool.capacity.load(std::memory_order_relaxed);
     if (cap > octulip::core::MAX_BANK_COUNT ||
         num_banks_to_add > octulip::core::MAX_BANK_COUNT - cap) {
@@ -152,8 +152,8 @@ OctahedralMemorySupervisor() = default;
     constexpr size_t total_petals = octulip::core::POOL_COUNT * 3;
     size_t total_slabs = 0;
     size_t total_banks = 0;
-    size_t required = 0;
-    if (!checked_mul_size(octulip::core::POOL_COUNT, initial_banks_per_pool, total_slabs) ||
+    if (size_t required = 0;
+        !checked_mul_size(octulip::core::POOL_COUNT, initial_banks_per_pool, total_slabs) ||
         !checked_add_size(total_petals, total_slabs, total_banks) ||
         !checked_mul_size(total_banks, sizeof(octulip::core::BankPayload), required) ||
         arena_bytes < required) {
@@ -247,8 +247,8 @@ bool commit_feed(uint8_t pool_id, octulip::core::BankPayload* bank, uint32_t byt
     Tulip& tulip = tulips_[pool_id];
     for (int i = 0; i < 3; ++i) {
         if (tulip.petals[i].load(std::memory_order_acquire) != bank) continue;
-        uint32_t expected = 1;
-        if (tulip.states[i].compare_exchange_strong(expected, 10, std::memory_order_acq_rel)) {
+        if (uint32_t expected = 1;
+            tulip.states[i].compare_exchange_strong(expected, 10, std::memory_order_acq_rel)) {
             bank->header.payload_bytes = bytes;
             bank->header.status = octulip::core::BankState::Ready;
             tulip.states[i].store(2, std::memory_order_release);
@@ -296,8 +296,8 @@ bool commit_grain(uint8_t pool_id, octulip::core::BankPayload* bank) noexcept {
     Tulip& tulip = tulips_[pool_id];
     for (int i = 0; i < 3; ++i) {
         if (tulip.petals[i].load(std::memory_order_acquire) != bank) continue;
-        uint32_t expected = 3;
-        if (tulip.states[i].compare_exchange_strong(expected, 30, std::memory_order_acq_rel)) {
+        if (uint32_t expected = 3;
+            tulip.states[i].compare_exchange_strong(expected, 30, std::memory_order_acq_rel)) {
             bank->header.status = octulip::core::BankState::Harvested;
             tulip.states[i].store(4, std::memory_order_release);
             return true;
@@ -326,8 +326,8 @@ bool try_swap_with_neighbor(uint8_t pool_id, Tulip& tulip, int petal_idx) noexce
         if (neighbor_pool >= octulip::core::POOL_COUNT) continue;
         Tulip& neighbor_tulip = tulips_[neighbor_pool];
         for (int j = 0; j < 3; ++j) {
-            uint32_t neighbor_expected = 0;
-            if (!neighbor_tulip.states[j].compare_exchange_strong(neighbor_expected, 6)) {
+            if (uint32_t neighbor_expected = 0;
+                !neighbor_tulip.states[j].compare_exchange_strong(neighbor_expected, 6)) {
                 continue;
             }
             auto* a = tulip.petals[petal_idx].load(std::memory_order_relaxed);
@@ -374,7 +374,7 @@ bool release_harvest_slot(uint8_t pool_id) noexcept {
 }
 
 // Ownership-safe multi-harvester release: releases only the slot matching `bank`.
-bool release_harvest_slot(uint8_t pool_id, octulip::core::BankPayload* bank) noexcept {
+bool release_harvest_slot(uint8_t pool_id, const octulip::core::BankPayload* bank) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT || !bank) return false;
     if (bridge_lease_count_[pool_id].load(std::memory_order_acquire) > 0) {
         return false;
@@ -383,8 +383,8 @@ bool release_harvest_slot(uint8_t pool_id, octulip::core::BankPayload* bank) noe
 
     for (int i = 0; i < 3; ++i) {
         if (tulip.petals[i].load(std::memory_order_acquire) != bank) continue;
-        uint32_t expected = 5;
-        if (tulip.states[i].compare_exchange_strong(expected, 6)) {
+        if (uint32_t expected = 5;
+            tulip.states[i].compare_exchange_strong(expected, 6)) {
             (void)try_swap_with_neighbor(pool_id, tulip, i);
             if (auto* p = tulip.petals[i].load(std::memory_order_acquire)) {
                 p->clear();

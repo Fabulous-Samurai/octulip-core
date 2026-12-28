@@ -34,9 +34,9 @@ private:
     alignas(64) std::atomic<uint32_t> expected_seq_{1};
 
     static void wipe_slot(Slot& slot) noexcept {
-        auto* p = reinterpret_cast<volatile uint8_t*>(&slot.cell);
+        auto* p = static_cast<volatile std::byte*>(static_cast<void*>(&slot.cell));
         for (size_t i = 0; i < sizeof(slot.cell); ++i) {
-            p[i] = 0;
+            p[i] = std::byte{0};
         }
         slot.sequence_id.store(0, std::memory_order_relaxed);
     }
@@ -67,8 +67,8 @@ public:
         }
 
         // CAS sonrasi pencere kaymis olabilir: bayat seq'in slotu kilitlemesini onle.
-        const uint32_t expected_now = expected_seq_.load(std::memory_order_acquire);
-        if (seq < expected_now || seq >= expected_now + WINDOW_SIZE) {
+        if (const uint32_t expected_now = expected_seq_.load(std::memory_order_acquire);
+            seq < expected_now || seq >= expected_now + WINDOW_SIZE) {
             target_slot.state.store(static_cast<uint8_t>(SlotState::Empty), std::memory_order_release);
             return false;
         }

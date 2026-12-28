@@ -111,7 +111,7 @@ namespace {
 std::mutex g_engine_state_mutex;
 std::unordered_set<const void*> g_initialized_engines;
 
-void set_engine_initialized(const void* engine, bool initialized) noexcept {
+bool set_engine_initialized(const void* engine, bool initialized) noexcept {
     try {
         std::scoped_lock lock(g_engine_state_mutex);
         if (initialized) {
@@ -119,7 +119,9 @@ void set_engine_initialized(const void* engine, bool initialized) noexcept {
         } else {
             g_initialized_engines.erase(engine);
         }
+        return true;
     } catch (...) {
+        return false;
     }
 }
 
@@ -510,8 +512,7 @@ OCTULIP_API void octulip_runtime_get_stats(OctulipRuntimeHandle rt, OctulipRunti
 
 OCTULIP_API void octulip_math_batch_transform_aos(OctulipMat4 mat, float* aos_data, uint32_t count) {
     if (!aos_data || count == 0) [[unlikely]] return;
-    constexpr uint32_t kMaxBatchPoints = 1u << 24; // guvenli ust sinir (~64 MB gecici)
-    if (count > kMaxBatchPoints) [[unlikely]] return;
+    if (constexpr uint32_t kMaxBatchPoints = 1U << 24; count > kMaxBatchPoints) [[unlikely]] return;
 
     // Istisnalarin extern "C" sinirini asmasini engelle.
     try {

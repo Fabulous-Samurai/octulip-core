@@ -118,7 +118,7 @@ OCTULIP_RT_API int32_t octulip_rt_thread_enter(uint32_t core_hint) {
 #if defined(_WIN32)
     if (core_hint != OCTULIP_RT_NO_CORE) {
         if (core_hint >= sizeof(DWORD_PTR) * 8u) return -1;
-        DWORD_PTR mask = static_cast<DWORD_PTR>(1ULL << core_hint);
+        auto mask = static_cast<DWORD_PTR>(1ULL << core_hint);
         if (!SetThreadAffinityMask(GetCurrentThread(), mask)) return -1;
     }
     if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST)) {
@@ -160,16 +160,15 @@ OCTULIP_RT_API int32_t octulip_rt_probe_environment(OctulipRtEnvironment* out) {
     SYSTEM_INFO si{};
     GetSystemInfo(&si);
     if (si.dwNumberOfProcessors > 0) {
-        std::vector<uint8_t> buf(
-            static_cast<size_t>(si.dwNumberOfProcessors) *
-            sizeof(PROCESSOR_POWER_INFORMATION));
+        std::vector<PROCESSOR_POWER_INFORMATION> info(si.dwNumberOfProcessors);
         if (CallNtPowerInformation(ProcessorInformation, nullptr, 0,
-                                   buf.data(), (ULONG)buf.size()) == 0) {
-            const auto* p = reinterpret_cast<const PROCESSOR_POWER_INFORMATION*>(buf.data());
-            ULONG mx = 0, cu = 0;
-            for (DWORD i = 0; i < si.dwNumberOfProcessors; ++i) {
-                mx = (p[i].MaxMhz > mx) ? p[i].MaxMhz : mx;
-                cu = (p[i].CurrentMhz > cu) ? p[i].CurrentMhz : cu;
+                                   info.data(),
+                                   static_cast<ULONG>(info.size() * sizeof(PROCESSOR_POWER_INFORMATION))) == 0) {
+            ULONG mx = 0;
+            ULONG cu = 0;
+            for (const auto& entry : info) {
+                mx = (entry.MaxMhz > mx) ? entry.MaxMhz : mx;
+                cu = (entry.CurrentMhz > cu) ? entry.CurrentMhz : cu;
             }
             out->max_mhz_api = mx;
             out->cur_mhz_api = cu;

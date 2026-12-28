@@ -91,8 +91,8 @@ class CoreRuntimeEngine {
         }
         const size_t banks_per_pool = core::PETALS_PER_POOL + cfg_.initial_slab_banks_per_pool;
         size_t total_banks = 0;
-        size_t arena_bytes = 0;
-        if (!checked_mul_size(core::POOL_COUNT, banks_per_pool, total_banks) ||
+        if (size_t arena_bytes = 0;
+            !checked_mul_size(core::POOL_COUNT, banks_per_pool, total_banks) ||
             !checked_mul_size(total_banks, core::BANK_PAGE_SIZE, arena_bytes) ||
             !pinned_arena_.allocate(arena_bytes)) {
             cleanup_failed_initialize();
@@ -117,9 +117,8 @@ class CoreRuntimeEngine {
                 cold_core = static_cast<int32_t>(hot_cores.back());
                 hot_cores.pop_back();
             } else {
-                const uint32_t configured = static_cast<uint32_t>(cold_core);
-                const auto it = std::find(hot_cores.begin(), hot_cores.end(), configured);
-                if (it != hot_cores.end()) {
+                const auto configured = static_cast<uint32_t>(cold_core);
+                if (const auto it = std::ranges::find(hot_cores, configured); it != hot_cores.end()) {
                     hot_cores.erase(it);
                 }
             }

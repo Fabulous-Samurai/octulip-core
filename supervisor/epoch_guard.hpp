@@ -65,7 +65,7 @@ class EpochGuard {
     }
 
     static void release_harvest_lossless(
-        OctahedralMemorySupervisor& supervisor, uint8_t pool_id, core::BankPayload* bank) noexcept
+        OctahedralMemorySupervisor& supervisor, uint8_t pool_id, const core::BankPayload* bank) noexcept
     {
         if (pool_id >= octulip::core::POOL_COUNT || !bank) return;
         uint32_t pauses = 1;

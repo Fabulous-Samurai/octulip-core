@@ -46,13 +46,13 @@ private:
     }
 
     void set_bit(uint64_t bit_index) noexcept {
-        const size_t word = static_cast<size_t>((bit_index >> 3) % 7);
+        const auto word = static_cast<size_t>((bit_index >> 3) % 7);
         const uint64_t mask = 1ULL << (bit_index & 63);
         bits_[word].fetch_or(mask, std::memory_order_relaxed);
     }
 
     [[nodiscard]] bool test_bit(uint64_t bit_index) const noexcept {
-        const size_t word = static_cast<size_t>((bit_index >> 3) % 7);
+        const auto word = static_cast<size_t>((bit_index >> 3) % 7);
         const uint64_t mask = 1ULL << (bit_index & 63);
         return (bits_[word].load(std::memory_order_relaxed) & mask) != 0;
     }
