@@ -1248,11 +1248,10 @@ int main(int argc, char** argv) {
 
 #if OCTULIP_RACE_HAS_FLIGHT_RECORDER
     const bool dump_enabled = headless && !dump_path.empty();
+    const uint64_t tsc_freq_hz = (ns_per_cyc > 0.0)
+        ? static_cast<uint64_t>(1.0e9 / ns_per_cyc)
+        : 0ULL;
     octulip::ext::flight::FlightRecorder<4096, 4096, 32, 50, 16> flight_recorder;
-    std::vector<octulip::ext::flight::TelemetrySample> dump_samples;
-    if (dump_enabled) {
-        dump_samples.reserve(static_cast<std::size_t>(max_steps));
-    }
 #endif
 
     while (running.load(std::memory_order_relaxed)) {
@@ -1378,9 +1377,7 @@ int main(int argc, char** argv) {
                     std::memcpy(s.payload + 12, &lat_f, 4);
                     std::memcpy(s.payload + 16, &err_f, 4);
                     std::memcpy(s.payload + 20, &q3,    4);
-                    if (flight_recorder.record(s)) {
-                        dump_samples.push_back(s);
-                    }
+                    (void)flight_recorder.record(s);
                     if (((step_idx + 1ULL) & 511ULL) == 0ULL || (step_idx + 1ULL == max_steps)) {
                         (void)flight_recorder.drain_to_cold();
                     }
@@ -1584,14 +1581,15 @@ int main(int argc, char** argv) {
             (void)flight_recorder.drain_to_cold();
             octulip::ext::flight::CrashDumper dumper;
             if (dumper.open_file(dump_path.c_str())) {
-                const auto bytes = std::as_bytes(
-                    std::span<const octulip::ext::flight::TelemetrySample>{dump_samples});
-                const std::size_t written = dumper.dump_span(bytes);
+                const std::size_t written =
+                    flight_recorder.dump_blackbox(dumper, tsc_freq_hz);
                 dumper.close();
-                std::printf("[FLIGHT RECORDER] sent=%llu persisted=%llu dropped=%llu | dump=%s (%zu B)\n",
+                std::printf("[FLIGHT RECORDER] sent=%llu persisted=%llu dropped=%llu bb=%zu/%llu | dump=%s (%zu B)\n",
                             (unsigned long long)flight_recorder.sent_count(),
                             (unsigned long long)flight_recorder.persisted_count(),
                             (unsigned long long)flight_recorder.dropped_count(),
+                            flight_recorder.blackbox_count(),
+                            (unsigned long long)flight_recorder.blackbox_written(),
                             dump_path.c_str(), written);
             } else {
                 std::fprintf(stderr, "[FLIGHT RECORDER] ERROR: failed to open '%s'\n", dump_path.c_str());
