@@ -24,7 +24,6 @@
 #include "include/telemetry/octulip_trace.h"
 #include "protocol/reorder_buffer.hpp"
 #include "runtime/core_runtime_engine.hpp"
-#include "security/license_manager.hpp"
 #include "storage/async_db_pump.hpp"
 #include "storage/duckdb_telemetry_bridge.hpp"
 #include "storage/hybrid_engine.hpp"
@@ -231,39 +230,6 @@ TEST(CoverageGapsTest, EpochGuardGrainHarvestBackoff) {
     harvester.join();
 
     octulip::supervisor::EpochGuard::release_harvest_lossless(*sup, 0);
-}
-
-TEST(CoverageGapsTest, LicenseManagerRoundtripAndRejects) {
-    using octulip::security::LicenseManager;
-
-    const auto ind = LicenseManager::generate_key("IND");
-    const auto ind_info = LicenseManager::verify_full(ind);
-    EXPECT_TRUE(ind_info.valid);
-    EXPECT_EQ(ind_info.tier, LicenseManager::Tier::Indie);
-    EXPECT_TRUE(LicenseManager::verify(ind));
-
-    const auto jam = LicenseManager::generate_key("JAM");
-    EXPECT_EQ(LicenseManager::verify_full(jam).tier, LicenseManager::Tier::Jam);
-
-    const auto team = LicenseManager::generate_key("TEAM");
-    EXPECT_EQ(LicenseManager::verify_full(team).tier, LicenseManager::Tier::Team);
-
-    // Master test key
-    EXPECT_TRUE(LicenseManager::verify_full("OCTU-LIP-TEST-0001-0002-0003-0004").valid);
-
-    // Tampered checksum char & non-alphabet char
-    auto bad_sum = ind;
-    bad_sum.back() = (bad_sum.back() == 'A') ? 'B' : 'A';
-    EXPECT_FALSE(LicenseManager::verify_full(bad_sum).valid);
-    auto bad_alpha = ind;
-    bad_alpha.back() = '!';
-    EXPECT_FALSE(LicenseManager::verify_full(bad_alpha).valid);
-
-    // Format rejections
-    EXPECT_FALSE(LicenseManager::verify_full("SHORT").valid);
-    EXPECT_FALSE(LicenseManager::verify_full("XXXX-IND-1234567890123456").valid);
-    EXPECT_FALSE(LicenseManager::verify_full("OCTU-FOO-1234567890123456").valid);
-    EXPECT_FALSE(LicenseManager::verify_full("OCTU-IND-1234567890123").valid);
 }
 
 TEST(CoverageGapsTest, AsyncDBPumpStartPushStop) {
