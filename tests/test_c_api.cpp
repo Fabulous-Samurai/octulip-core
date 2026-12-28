@@ -29,6 +29,7 @@
 // ---------------------------------------------------------------------------
 // License guard: must run before any successful verification in this process.
 // ---------------------------------------------------------------------------
+#if __has_include("security/license_manager.hpp")
 TEST(CApi, UnvalidatedLicenseGuards) {
     EXPECT_EQ(octulip_get_license_tier(), OCTULIP_TIER_NONE);
 
@@ -44,6 +45,14 @@ TEST(CApi, UnvalidatedLicenseGuards) {
     ce_cfg.requested_workers = 1;
     EXPECT_EQ(octulip_core_engine_create(&ce_cfg), nullptr);
 }
+#else
+TEST(CApi, OpenCoreAllowsUnlicensedCreate) {
+    EXPECT_NE(octulip_get_license_tier(), OCTULIP_TIER_NONE);
+    OctulipHandle h = octulip_create();
+    ASSERT_NE(h, nullptr);
+    octulip_destroy(h);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Sprint 12: C-ABI paket yolu (push -> pop, sıra korunumu)
@@ -251,6 +260,7 @@ void idle_blocker_task(void*, uint32_t) {
 }
 } // namespace
 
+#if __has_include("security/license_manager.hpp")
 TEST(CApi, LicenseInvalidPathsAndTier) {
     EXPECT_FALSE(octulip_verify_license(nullptr));
     EXPECT_FALSE(octulip_verify_license(""));
@@ -268,6 +278,7 @@ TEST(CApi, LicenseInvalidPathsAndTier) {
     EXPECT_FALSE(octulip_verify_license("OCTU-IND-1234567890123!"));
     EXPECT_EQ(octulip_get_license_tier(), OCTULIP_TIER_TEAM);
 }
+#endif
 
 TEST(CApi, HandlePacketAndSqlEdgeCases) {
     octulip_destroy(nullptr);
