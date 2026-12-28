@@ -1,0 +1,6 @@
+name = "octulip_core_proofs"
+version = "2.4.0"
+defaultTargets = ["OctulipCore"]
+
+[[lean_lib]]
+name = "OctulipCore"

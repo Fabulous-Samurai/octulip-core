@@ -35,7 +35,9 @@ public:
     [[nodiscard]] static constexpr size_t capacity() noexcept { return MAX_CAPACITY; }
 
     [[nodiscard]] size_t size() const noexcept {
-        return static_cast<size_t>(bank_->header.payload_bytes) / ELEMENT_SIZE;
+        const size_t count =
+            static_cast<size_t>(bank_->header.payload_bytes) / ELEMENT_SIZE;
+        return (count < MAX_CAPACITY) ? count : MAX_CAPACITY;
     }
 
     [[nodiscard]] bool empty() const noexcept { return size() == 0; }
@@ -63,7 +65,7 @@ public:
         const size_t cur = size();
         const size_t avail = (cur < MAX_CAPACITY) ? (MAX_CAPACITY - cur) : 0;
         const size_t n = (items.size() < avail) ? items.size() : avail;
-        if (n > 0) {
+        if (n > 0 && items.data() != nullptr) {
             std::memcpy(bank_->data + (cur * ELEMENT_SIZE), items.data(), n * ELEMENT_SIZE);
             bank_->header.payload_bytes = static_cast<uint32_t>((cur + n) * ELEMENT_SIZE);
         }
@@ -71,11 +73,15 @@ public:
     }
 
     [[nodiscard]] std::span<T> mutable_span() noexcept {
-        return {std::launder(reinterpret_cast<T*>(bank_->data)), size()};
+        const size_t count = size();
+        if (count == 0) return {};
+        return {std::launder(reinterpret_cast<T*>(bank_->data)), count};
     }
 
     [[nodiscard]] std::span<const T> span() const noexcept {
-        return {std::launder(reinterpret_cast<const T*>(bank_->data)), size()};
+        const size_t count = size();
+        if (count == 0) return {};
+        return {std::launder(reinterpret_cast<const T*>(bank_->data)), count};
     }
 };
 

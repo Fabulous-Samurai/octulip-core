@@ -17,7 +17,7 @@ struct alignas(64) Vec3SOA {
 };
 
 struct alignas(64) Mat4 {
-  std::array<float, 16> m;
+  std::array<float, 16> m{};
 };
 
 // Array of Structures of Arrays (AoSoA) - GPU 256-bit+ veri yolları için optimal

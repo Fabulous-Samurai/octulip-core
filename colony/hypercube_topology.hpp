@@ -26,7 +26,10 @@ struct HypercubeAddress {
 
     // Komşu hücreye geçiş (Belirli bir boyutta ileri/geri)
     [[nodiscard]] constexpr HypercubeAddress flip_dimension(size_t dim) const noexcept {
-        return HypercubeAddress(static_cast<uint8_t>(address ^ (1 << dim)));
+        if (dim >= Dimensions) {
+            return *this;
+        }
+        return HypercubeAddress(static_cast<uint8_t>(address ^ (uint32_t{1} << dim)));
     }
 
     [[nodiscard]] constexpr bool operator==(const HypercubeAddress& other) const noexcept {

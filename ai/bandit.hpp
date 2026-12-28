@@ -21,6 +21,7 @@
 // tam versiyona çok yakın performans verir ve WCET sözleşmesine uyar.
 // ============================================================================
 
+#include <algorithm>
 #include <cstdint>
 #include <cstddef>
 #include <cmath>
@@ -53,18 +54,26 @@ private:
 // ============================================================================
 class LinUcbBandit {
 public:
+    static constexpr uint32_t kMaxArms = 64;
+    static constexpr uint32_t kMaxDim  = 32;
+
     // alpha: keşif katsayısı (2.0 klasik başlangıç; büyüdükçe keşif artar)
     LinUcbBandit(uint32_t arm_count, uint32_t context_dim, double alpha = 2.0,
                 uint64_t seed = 0xA1C7E1B7E1B7ULL) noexcept
-        : k_(arm_count), d_(context_dim), alpha_(alpha), rng_(seed) {
-        assert(k_ >= 1 && k_ <= kMaxArms);
-        assert(d_ >= 1 && d_ <= kMaxDim);
+        : k_(std::clamp(arm_count, 1u, kMaxArms)),
+          d_(std::clamp(context_dim, 1u, kMaxDim)),
+          alpha_(alpha),
+          rng_(seed) {
         reset();
     }
 
     // Kol seçimi — hot path. Sıfır heap alloc, O(k*d).
     // context: d adet float (zaten normalize edilmiş varsayılır).
     [[nodiscard]] uint32_t choose(const float* context) noexcept {
+        if (context == nullptr) {
+            last_arm_ = 0;
+            return 0;
+        }
         // Her kol için: theta·x + alpha*sqrt(x·A⁻¹·x) (diagonal: theta = A⁻¹·b)
         int32_t best = 0;
         double best_score = -1e300;
@@ -91,7 +100,7 @@ public:
     // Öğrenme güncellemesi — choose()'tan dönen kol için çağır.
     // reward ∈ [0, 1] (0=başarısız, 1=başarılı; ara değerler desteklenir).
     void update(uint32_t arm, const float* context, double reward) noexcept {
-        assert(arm < k_);
+        if (arm >= k_ || context == nullptr) return;
         float* A    = &A_[arm * d_];
         float* Ainv = &Ainv_[arm * d_];
         float* b    = &b_[arm * d_];
@@ -121,9 +130,6 @@ public:
             }
         }
     }
-
-    static constexpr uint32_t kMaxArms = 64;
-    static constexpr uint32_t kMaxDim  = 32;
 
 private:
     uint32_t k_, d_;

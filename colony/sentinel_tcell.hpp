@@ -45,6 +45,7 @@ public:
 
     // Dışarıdan zehirli paket/saldırı geldiğinde merkezi zehirler (Test simülasyonu için)
     void poison_center(size_t center_idx) noexcept {
+        if (center_idx >= NumCenters) return;
         center_health_[center_idx].store(CenterHealth::Poisoned, std::memory_order_relaxed);
     }
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "simd/data_structs.hpp"
+#include <algorithm>
 #include <vector>
 #include <cstdint>
 #include <cstring>
@@ -27,19 +28,25 @@ public:
 
     // CPU'daki SOA verisini al, AoSoA'ya çevir ve GPU komuta tamponuna paketle
     void prepare_dispatch(const math::Vec3SOA& soa, size_t count) noexcept {
-        if (count == 0) return;
-
-        size_t num_blocks = (count + 7) / 8; // Her blok 8 eleman
-        if (num_blocks > GpuCommandBuffer::MAX_BLOCKS) {
-            num_blocks = GpuCommandBuffer::MAX_BLOCKS; // Güvenlik sınırı
+        if (count == 0) {
+            command_buffer_.block_count = 0;
+            command_buffer_.dispatch_x = 0;
+            command_buffer_.dispatch_y = 0;
+            command_buffer_.dispatch_z = 0;
+            command_buffer_.is_dispatched = false;
+            return;
         }
+
+        const size_t safe_count = std::min(count, GpuCommandBuffer::MAX_BLOCKS * 8);
+        const size_t num_blocks = (safe_count + 7) / 8; // Her blok 8 eleman
 
         // SOA'dan AoSoA'ya çevir (Highway kullanmadan standart döngü)
         size_t block_idx = 0;
         size_t i = 0;
-        while (i < count && block_idx < num_blocks) {
+        while (i < safe_count) {
             auto& block = command_buffer_.blocks[block_idx++];
-            for (size_t j = 0; j < 8 && i < count; ++j, ++i) {
+            block = math::AoSoA8x3{};
+            for (size_t j = 0; j < 8 && i < safe_count; ++j, ++i) {
                 block.x[j] = soa.x[i];
                 block.y[j] = soa.y[i];
                 block.z[j] = soa.z[i];

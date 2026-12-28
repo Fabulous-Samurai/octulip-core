@@ -25,18 +25,22 @@ inline void NormalizeVec3SOA(Vec3SOA& data, size_t count) noexcept {
         len_sq = Add(len_sq, Mul(vy, vy));
         len_sq = Add(len_sq, Mul(vz, vz));
 
+        const auto valid = Gt(len_sq, Set(d, 1e-12f));
+        const auto safe_len_sq = IfThenElse(valid, len_sq, Set(d, 1.0f));
+
         // 1. Yaklaşık değer (Hızlı)
-        auto inv_len = ApproximateReciprocalSqrt(len_sq);
+        auto inv_len = ApproximateReciprocalSqrt(safe_len_sq);
 
         // 2. Newton-Raphson İterasyonu (Kesinliği garantiler)
         // inv_len = inv_len * (1.5 - 0.5 * len_sq * inv_len * inv_len)
         auto half = Mul(inv_len, Set(d, 0.5));
-        auto three_half = Sub(Set(d, 1.5), Mul(Mul(len_sq, half), inv_len));
+        auto three_half = Sub(Set(d, 1.5), Mul(Mul(safe_len_sq, half), inv_len));
         inv_len = Mul(inv_len, three_half);
 
-        vx = Mul(vx, inv_len);
-        vy = Mul(vy, inv_len);
-        vz = Mul(vz, inv_len);
+        const auto zero = Zero(d);
+        vx = IfThenElse(valid, Mul(vx, inv_len), zero);
+        vy = IfThenElse(valid, Mul(vy, inv_len), zero);
+        vz = IfThenElse(valid, Mul(vz, inv_len), zero);
 
         StoreU(vx, d, &data.x[i]);
         StoreU(vy, d, &data.y[i]);
@@ -50,11 +54,15 @@ inline void NormalizeVec3SOA(Vec3SOA& data, size_t count) noexcept {
         float vz = data.z[i];
 
         float len_sq = vx * vx + vy * vy + vz * vz;
-        if (len_sq > 0.0f) {
+        if (len_sq > 1e-12f) {
             float inv_len = 1.0f / std::sqrt(len_sq);
             data.x[i] = vx * inv_len;
             data.y[i] = vy * inv_len;
             data.z[i] = vz * inv_len;
+        } else {
+            data.x[i] = 0.0f;
+            data.y[i] = 0.0f;
+            data.z[i] = 0.0f;
         }
     }
 }

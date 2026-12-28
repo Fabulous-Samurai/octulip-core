@@ -3,6 +3,7 @@
 #include "../security/secure_cache_cell.hpp"
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <bit>
@@ -32,6 +33,14 @@ private:
     alignas(64) std::array<Slot, WINDOW_SIZE> buffer_{};
     alignas(64) std::atomic<uint32_t> expected_seq_{1};
 
+    static void wipe_slot(Slot& slot) noexcept {
+        auto* p = reinterpret_cast<volatile uint8_t*>(&slot.cell);
+        for (size_t i = 0; i < sizeof(slot.cell); ++i) {
+            p[i] = 0;
+        }
+        slot.sequence_id.store(0, std::memory_order_relaxed);
+    }
+
 public:
     constexpr ReorderBuffer() noexcept = default;
 
@@ -57,6 +66,13 @@ public:
             return false;
         }
 
+        // CAS sonrasi pencere kaymis olabilir: bayat seq'in slotu kilitlemesini onle.
+        const uint32_t expected_now = expected_seq_.load(std::memory_order_acquire);
+        if (seq < expected_now || seq >= expected_now + WINDOW_SIZE) {
+            target_slot.state.store(static_cast<uint8_t>(SlotState::Empty), std::memory_order_release);
+            return false;
+        }
+
         // Veriyi kopyala ve slotu Ready olarak yayinla
         target_slot.cell = cell;
         target_slot.sequence_id.store(seq, std::memory_order_relaxed);
@@ -68,7 +84,7 @@ public:
     // Tüketiciye sıradaki paketi teslim etme (TLA+: CommitNextPacket)
     // Sıradaki paket hazırsa döner, değilse std::nullopt
     [[nodiscard]] std::optional<security::SecureCacheCell> commit_next() noexcept {
-        const uint32_t expected = expected_seq_.load(std::memory_order_relaxed);
+        const uint32_t expected = expected_seq_.load(std::memory_order_acquire);
         const size_t slot_idx = expected & MASK;
         Slot& target_slot = buffer_[slot_idx];
 
@@ -80,17 +96,24 @@ public:
             return std::nullopt; // Sıradaki paket henüz gelmedi
         }
 
-        // Güvenlik doğrulaması: Slot'taki seq beklenen ile tam eşleşmeli
-        if (target_slot.sequence_id.load(std::memory_order_relaxed) != expected) {
-            target_slot.state.store(static_cast<uint8_t>(SlotState::Ready), std::memory_order_release);
+        // Güvenlik doğrulaması: Slot'taki seq beklenen ile tam eşleşmeli.
+        // Bayat paket (< expected) gelmişse slotu temizleyip Empty yaparak livelock'ı önle.
+        if (const uint32_t slot_seq = target_slot.sequence_id.load(std::memory_order_relaxed); slot_seq != expected) {
+            if (slot_seq < expected) {
+                wipe_slot(target_slot);
+                target_slot.state.store(static_cast<uint8_t>(SlotState::Empty), std::memory_order_release);
+            } else {
+                target_slot.state.store(static_cast<uint8_t>(SlotState::Ready), std::memory_order_release);
+            }
             return std::nullopt;
         }
 
         security::SecureCacheCell committed_cell = target_slot.cell;
 
-        // Slotu sıfırla ve pencereyi kaydır
-        target_slot.state.store(static_cast<uint8_t>(SlotState::Empty), std::memory_order_release);
+        // Slotu sıfırla, pencereyi kaydır ve ancak ondan sonra slotu serbest bırak.
+        wipe_slot(target_slot);
         expected_seq_.store(expected + 1, std::memory_order_release);
+        target_slot.state.store(static_cast<uint8_t>(SlotState::Empty), std::memory_order_release);
 
         return committed_cell;
     }

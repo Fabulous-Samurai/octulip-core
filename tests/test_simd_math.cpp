@@ -217,3 +217,36 @@ TEST(SIMDMathTest, BranchlessSphereCollision) {
   ::operator delete(radii2, std::align_val_t(64));
   ::operator delete(results, std::align_val_t(64));
 }
+
+TEST(SIMDMathTest, TailZeroVectorAndCollisionBranches) {
+  // count = 1 hits pure tail loop in NormalizeVec3SOA with len_sq == 0.0f.
+  Vec3SOA zero_vec = create_soa(1);
+  zero_vec.x[0] = 0.0f;
+  zero_vec.y[0] = 0.0f;
+  zero_vec.z[0] = 0.0f;
+  NormalizeVec3SOA(zero_vec, 1);
+  EXPECT_FLOAT_EQ(zero_vec.x[0], 0.0f);
+  EXPECT_FLOAT_EQ(zero_vec.y[0], 0.0f);
+  EXPECT_FLOAT_EQ(zero_vec.z[0], 0.0f);
+  free_soa(zero_vec);
+
+  // count = 2 hits pure tail loop in SphereCollisionSOA for both hit and miss.
+  Vec3SOA s1 = create_soa(2);
+  Vec3SOA s2 = create_soa(2);
+  float radii1[2] = {2.0f, 1.0f};
+  float radii2[2] = {2.0f, 1.0f};
+  float results[2] = {-1.0f, -1.0f};
+
+  s1.x[0] = 0.0f; s1.y[0] = 0.0f; s1.z[0] = 0.0f;
+  s2.x[0] = 1.0f; s2.y[0] = 0.0f; s2.z[0] = 0.0f;
+
+  s1.x[1] = 0.0f;  s1.y[1] = 0.0f; s1.z[1] = 0.0f;
+  s2.x[1] = 10.0f; s2.y[1] = 0.0f; s2.z[1] = 0.0f;
+
+  SphereCollisionSOA(s1, radii1, s2, radii2, results, 2);
+  EXPECT_FLOAT_EQ(results[0], 1.0f);
+  EXPECT_FLOAT_EQ(results[1], 0.0f);
+
+  free_soa(s1);
+  free_soa(s2);
+}

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <bit>
 #include <memory>
+#include <span>
 #include <cstdint>
 #include <cstddef>
 #include <stdexcept>
@@ -33,7 +34,7 @@ namespace octulip::core {
 // ============================================================================
 class alignas(64) ChaseLevDeque {
 public:
-    static constexpr size_t DEFAULT_CAPACITY = 262144; // 256K Slot
+    static constexpr size_t DEFAULT_CAPACITY = 4096; // 4K Slot (256 KiB/worker; aligned with kDrainDepth)
 
     struct alignas(64) Cell {
         std::atomic<void (*)(void*, uint32_t)> fn{nullptr};
@@ -57,9 +58,20 @@ public:
 
     explicit ChaseLevDeque(size_t capacity = DEFAULT_CAPACITY)
         : buffer_mask_(capacity - 1),
-          buffer_(std::make_unique<Cell[]>(capacity)) {
+          owned_buffer_(std::make_unique<Cell[]>(capacity)),
+          buffer_(owned_buffer_.get()) {
         if (!std::has_single_bit(capacity)) {
             throw std::invalid_argument("Capacity must be a power of 2");
+        }
+    }
+
+    // Non-owning constructor for zero-heap arena-backed deques (e.g. PinnedMemoryArena).
+    explicit ChaseLevDeque(std::span<Cell> external_buffer)
+        : buffer_mask_(external_buffer.size() - 1),
+          owned_buffer_(),
+          buffer_(external_buffer.data()) {
+        if (external_buffer.empty() || !std::has_single_bit(external_buffer.size())) {
+            throw std::invalid_argument("External buffer size must be a power of 2");
         }
     }
 
@@ -151,7 +163,8 @@ public:
 
 private:
     const size_t buffer_mask_;
-    const std::unique_ptr<Cell[]> buffer_;
+    const std::unique_ptr<Cell[]> owned_buffer_;
+    Cell* const buffer_;
 
     // İşaretli tam sayılar (underflow güvenli)
     alignas(64) std::atomic<int64_t> top_{0};

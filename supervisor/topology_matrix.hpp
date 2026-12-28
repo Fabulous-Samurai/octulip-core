@@ -25,6 +25,9 @@ inline constexpr std::array<std::array<uint8_t, EDGES_PER_POOL>, core::POOL_COUN
 
 // Çift yönlü kenar simetrisini derleme zamanında doğrulama (Lagrange Köprü Güvencesi)
 constexpr bool pool_has_edge(uint8_t pool, uint8_t target) noexcept {
+    if (pool >= core::POOL_COUNT || target >= core::POOL_COUNT) {
+        return false;
+    }
     for (size_t back_edge = 0; back_edge < EDGES_PER_POOL; ++back_edge) {
         if (OCTAHEDRAL_ADJACENCY[pool][back_edge] == target) {
             return true;
@@ -48,11 +51,14 @@ constexpr bool verify_octahedral_symmetry() noexcept {
 
 static_assert(verify_octahedral_symmetry(), "Oktahedral komşuluk simetrisi bozuk!");
 
-// Hızlı bitmask komşuluk çözümleyicisi
+// Hızlı Q3 hiperküp XOR komşuluk çözümleyicisi (OCTAHEDRAL_ADJACENCY ile birebir aynı komşu kümesi)
 [[nodiscard]] constexpr uint8_t get_neighbor_pool(uint8_t pool_id, uint8_t edge_index) noexcept {
-    const size_t pool_slot = std::to_integer<size_t>(
-        static_cast<std::byte>(pool_id) & std::byte{0x07});
-    return OCTAHEDRAL_ADJACENCY[pool_slot][edge_index % EDGES_PER_POOL];
+    static_assert(core::POOL_COUNT == 8,
+                  "Q3 XOR neighbor mapping requires POOL_COUNT == 8");
+    static_assert(EDGES_PER_POOL == 3, "Q3 XOR neighbor mapping requires EDGES_PER_POOL == 3");
+    const size_t pool_slot = static_cast<size_t>(pool_id) & (core::POOL_COUNT - 1);
+    const size_t edge_slot = static_cast<size_t>(edge_index) % EDGES_PER_POOL;
+    return static_cast<uint8_t>(pool_slot ^ (1u << edge_slot));
 }
 
 } // namespace octulip::supervisor

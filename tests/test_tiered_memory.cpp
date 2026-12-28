@@ -9,6 +9,7 @@
 #include <memory>
 #include <new>
 #include <span>
+#include <thread>
 #include <utility>
 
 #if defined(_WIN32)
@@ -736,9 +737,9 @@ TEST(TieredMemory, PagedBumpArenaHighWatermarkActivationAndShieldReset) {
 
     EXPECT_EQ(arena.reclaim_mission(5), 2u);
     EXPECT_EQ(arena.used_bytes(), 0u);
-    EXPECT_TRUE(arena.shield_active());
-    EXPECT_EQ(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
-    EXPECT_EQ(arena.shield().used_bytes(), 512u);
+    EXPECT_FALSE(arena.shield_active());
+    EXPECT_NE(static_cast<const void*>(arena.active_route_ptr()), shield_ptr);
+    EXPECT_EQ(arena.shield().used_bytes(), 0u);
 
     arena.reset_all();
     EXPECT_FALSE(arena.shield_active());
@@ -1459,4 +1460,67 @@ TEST(TieredMemory, FrozenArenaBranchMatrixAllInstantiations) {
     exerciseFrozenBranches<4>();
     exerciseFrozenBranches<2>();
     SUCCEED();
+}
+
+TEST(TieredMemory, PagedBumpArenaMultiCycleShieldReclaimZeroDrops) {
+    using Arena = PagedBumpArena<1024, 2, 50, 64>;
+    Arena arena;
+    for (uint32_t cycle = 1; cycle <= 5; ++cycle) {
+        const TierBlockMeta meta{TierTag::StaticAsset, cycle, 0};
+        ASSERT_TRUE(arena.allocate(meta, 1024).accepted());
+        ASSERT_TRUE(arena.allocate(meta, 1024).accepted());
+        auto spilled = arena.allocate(meta, 512);
+        ASSERT_TRUE(spilled.accepted());
+        EXPECT_TRUE(spilled.from_shield);
+        EXPECT_TRUE(arena.shield_active());
+
+        EXPECT_EQ(arena.reclaim_mission(cycle), 2u);
+        EXPECT_EQ(arena.used_bytes(), 0u);
+        EXPECT_FALSE(arena.shield_active());
+        EXPECT_EQ(arena.shield().used_bytes(), 0u);
+    }
+    EXPECT_EQ(arena.dropped_count(), 0u);
+    EXPECT_EQ(arena.persisted_count(), 15u);
+    EXPECT_EQ(arena.persisted_count() + arena.dropped_count(), arena.sent_count());
+}
+
+TEST(TieredMemory, FrozenArenaConcurrentAcquireAndReclaimNoUnderflow) {
+    FrozenArena<4> frozen;
+    std::array<std::byte, 256> payload{};
+    payload.fill(std::byte{0x5A});
+
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> reads{0};
+    std::atomic<uint64_t> mismatches{0};
+
+    auto reader_fn = [&]() {
+        while (!stop.load(std::memory_order_acquire)) {
+            if (auto g = frozen.acquire_view(0)) {
+                if (g.view()->data[0] != std::byte{0x5A}) {
+                    mismatches.fetch_add(1, std::memory_order_relaxed);
+                }
+                reads.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    };
+
+    std::thread r1(reader_fn);
+    std::thread r2(reader_fn);
+
+    for (uint32_t m = 1; m <= 200; ++m) {
+        const auto* v = frozen.seal_and_publish(
+            payload, m, TierTag::StaticAsset, FrozenLifetime::PipelineScoped);
+        if (v) {
+            (void)frozen.mark_mission_done(m);
+            while (frozen.free_slots() < 4u) {
+                (void)frozen.reclaim_completed();
+            }
+        }
+    }
+
+    stop.store(true, std::memory_order_release);
+    r1.join();
+    r2.join();
+    EXPECT_EQ(mismatches.load(std::memory_order_relaxed), 0u);
+    EXPECT_EQ(frozen.free_slots(), 4u);
 }

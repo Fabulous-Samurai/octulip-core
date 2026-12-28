@@ -32,7 +32,15 @@ extern "C" {
  * @brief Octulip Core C-API
  */
 
-    typedef struct alignas(64) {
+#if defined(_MSC_VER)
+#define OCTULIP_ALIGNED_STRUCT(name, alignment) __declspec(align(alignment)) struct name
+#elif defined(__GNUC__) || defined(__clang__)
+#define OCTULIP_ALIGNED_STRUCT(name, alignment) struct __attribute__((aligned(alignment))) name
+#else
+#define OCTULIP_ALIGNED_STRUCT(name, alignment) struct name
+#endif
+
+    typedef OCTULIP_ALIGNED_STRUCT(OctulipPacket, 64) {
         float x;
         float y;
         float z;
@@ -47,6 +55,8 @@ extern "C" {
         uint8_t flags;
         uint8_t reserved[7];
     } OctulipPacket;
+
+#undef OCTULIP_ALIGNED_STRUCT
 
     typedef void* OctulipHandle;
     typedef void* OctulipRuntimeHandle;

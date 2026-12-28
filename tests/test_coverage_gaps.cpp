@@ -24,6 +24,9 @@
 #include "include/telemetry/octulip_trace.h"
 #include "protocol/reorder_buffer.hpp"
 #include "runtime/core_runtime_engine.hpp"
+#include "security/adaptive_bloom_filter.hpp"
+#include "security/license_manager.hpp"
+#include "security/tagged_pointer.hpp"
 #include "storage/async_db_pump.hpp"
 #include "storage/duckdb_telemetry_bridge.hpp"
 #include "storage/hybrid_engine.hpp"
@@ -230,6 +233,39 @@ TEST(CoverageGapsTest, EpochGuardGrainHarvestBackoff) {
     harvester.join();
 
     octulip::supervisor::EpochGuard::release_harvest_lossless(*sup, 0);
+}
+
+TEST(CoverageGapsTest, LicenseManagerRoundtripAndRejects) {
+    using octulip::security::LicenseManager;
+
+    const auto ind = LicenseManager::generate_key("IND");
+    const auto ind_info = LicenseManager::verify_full(ind);
+    EXPECT_TRUE(ind_info.valid);
+    EXPECT_EQ(ind_info.tier, LicenseManager::Tier::Indie);
+    EXPECT_TRUE(LicenseManager::verify(ind));
+
+    const auto jam = LicenseManager::generate_key("JAM");
+    EXPECT_EQ(LicenseManager::verify_full(jam).tier, LicenseManager::Tier::Jam);
+
+    const auto team = LicenseManager::generate_key("TEAM");
+    EXPECT_EQ(LicenseManager::verify_full(team).tier, LicenseManager::Tier::Team);
+
+    // Master test key
+    EXPECT_TRUE(LicenseManager::verify_full("OCTU-LIP-TEST-0001-0002-0003-0004").valid);
+
+    // Tampered checksum char & non-alphabet char
+    auto bad_sum = ind;
+    bad_sum.back() = (bad_sum.back() == 'A') ? 'B' : 'A';
+    EXPECT_FALSE(LicenseManager::verify_full(bad_sum).valid);
+    auto bad_alpha = ind;
+    bad_alpha.back() = '!';
+    EXPECT_FALSE(LicenseManager::verify_full(bad_alpha).valid);
+
+    // Format rejections
+    EXPECT_FALSE(LicenseManager::verify_full("SHORT").valid);
+    EXPECT_FALSE(LicenseManager::verify_full("XXXX-IND-1234567890123456").valid);
+    EXPECT_FALSE(LicenseManager::verify_full("OCTU-FOO-1234567890123456").valid);
+    EXPECT_FALSE(LicenseManager::verify_full("OCTU-IND-1234567890123").valid);
 }
 
 TEST(CoverageGapsTest, AsyncDBPumpStartPushStop) {
@@ -713,8 +749,9 @@ TEST(CoverageGapsTest, ProfilerThreadBufferOverflowEdge) {
     buf->event_count.store(static_cast<uint32_t>(MAX_EVENTS_PER_THREAD),
                            std::memory_order_relaxed);
     buf->add_event("overflow", "cat", 30, 40);
+    // Counter saturates at MAX_EVENTS_PER_THREAD instead of overflowing past capacity.
     EXPECT_EQ(buf->event_count.load(std::memory_order_relaxed),
-              static_cast<uint32_t>(MAX_EVENTS_PER_THREAD + 1));
+              static_cast<uint32_t>(MAX_EVENTS_PER_THREAD));
 
     // Existing event slot is untouched and no out-of-bounds write occurred.
     EXPECT_STREQ(buf->events[0].name, "first");
@@ -1060,4 +1097,51 @@ TEST(CoverageGapsTest, SystemDispatcherEmptyElementEarlyReturns) {
         rt, pool, 0u,
         [&](std::span<const float>, std::span<float>) { fractal_kernel_ran = true; });
     EXPECT_FALSE(fractal_kernel_ran);
+}
+
+TEST(CoverageGapsTest, TaggedPointerFullApi) {
+    octulip::security::TaggedPointer<int> empty_tp;
+    EXPECT_EQ(empty_tp.get_tag(), 0u);
+    EXPECT_EQ(empty_tp.get_raw_pointer(), nullptr);
+
+    int value = 42;
+    const uint16_t tag = static_cast<uint16_t>((5u << 12) | 0xABu);
+    octulip::security::TaggedPointer<int> tp(&value, tag);
+    EXPECT_EQ(tp.get_tag(), tag);
+    EXPECT_EQ(tp.get_pool_id(), 5u);
+    EXPECT_EQ(tp.get_epoch_token(), 0xABu);
+    EXPECT_EQ(tp.get_raw_pointer(), &value);
+    EXPECT_TRUE(tp.is_pool_valid(5u));
+    EXPECT_FALSE(tp.is_pool_valid(3u));
+    EXPECT_EQ(*tp, 42);
+
+    struct Box { int v; };
+    Box b{7};
+    octulip::security::TaggedPointer<Box> tpb(&b, tag);
+    EXPECT_EQ(tpb->v, 7);
+}
+
+TEST(CoverageGapsTest, ComponentPoolNullBankBranches) {
+    octulip::ecs::BankComponentStorage<float> null_ctor(nullptr);
+    const auto& cview = null_ctor;
+    EXPECT_EQ(null_ctor.size(), 0u);
+    EXPECT_EQ(null_ctor.raw_data(), nullptr);
+    EXPECT_EQ(cview.raw_data(), nullptr);
+    EXPECT_TRUE(null_ctor.as_span().empty());
+    EXPECT_TRUE(cview.as_span().empty());
+    null_ctor.clear();
+}
+
+TEST(CoverageGapsTest, AdaptiveBloomFilterPartialBitBranch) {
+    octulip::security::AdaptiveBloomFilter bf(0x123456789ABCDEF0ULL);
+    bf.add(0x42ULL);
+    EXPECT_TRUE(bf.maybe_contains(0x42ULL));
+
+    size_t misses = 0;
+    for (uint64_t s = 1; s <= 1024; ++s) {
+        if (!bf.maybe_contains(s)) {
+            ++misses;
+        }
+    }
+    EXPECT_GT(misses, 900u);
 }

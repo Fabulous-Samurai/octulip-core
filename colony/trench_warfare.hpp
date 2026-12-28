@@ -14,6 +14,7 @@ namespace octulip::colony {
 // Doğrudan SecureCacheCell (64 byte) nesneleri üzerinden çalışır.
 template <size_t Capacity>
 class alignas(64) CovalentBond {
+    static_assert(Capacity > 0, "CovalentBond Capacity must be greater than zero");
 private:
     // Bir Slot tam olarak 64 bayt olacak (1 L1 Cache Line)
     struct alignas(64) Slot {
@@ -26,6 +27,12 @@ private:
     alignas(64) std::atomic<uint32_t> tail_{0};
 
 public:
+    CovalentBond() noexcept {
+        for (size_t i = 0; i < Capacity; ++i) {
+            buffer_[i].sequence.store(static_cast<uint32_t>(i), std::memory_order_relaxed);
+        }
+    }
+
     // Veriyi halkaya koy (Üretici)
     bool push(const security::SecureCacheCell& data) noexcept {
         uint32_t pos = head_.load(std::memory_order_relaxed);
@@ -68,12 +75,17 @@ public:
     IonicBond(uint64_t k_low, uint64_t k_high) : key_low_(k_low), key_high_(k_high) {}
 
     // Veriyi şifreleyip diğer siperin tamponuna bas
-    void transfer(security::SecureCacheCell& cell, CovalentBond<64>& target_ring) noexcept {
+    bool transfer(security::SecureCacheCell& cell, CovalentBond<64>& target_ring) noexcept {
+        const std::array<uint8_t, 48> plain = cell.payload.raw;
+        const uint32_t sequence_id = cell.header.sequence_id;
+        const uint16_t pool_meta = cell.header.pool_meta;
+        security::SecureCacheCell encoded{};
         security::HardenedCodec::encode_cell(
-            cell.payload.raw.data(), cell, key_low_, key_high_,
-            cell.header.sequence_id, cell.header.pool_meta
+            plain.data(), encoded, key_low_, key_high_,
+            sequence_id, pool_meta
         );
-        target_ring.push(cell);
+        cell = encoded;
+        return target_ring.push(cell);
     }
 
     // Şifreli veriyi çöz ve bütünlüğünü doğrula (Auth Tag)
@@ -81,7 +93,12 @@ public:
         if (!source_ring.pop(cell)) {
             return false;
         }
-        return security::HardenedCodec::decode_cell(cell, cell.payload.raw.data(), key_low_, key_high_);
+        std::array<uint8_t, 48> plain{};
+        if (!security::HardenedCodec::decode_cell(cell, plain.data(), key_low_, key_high_)) {
+            return false;
+        }
+        cell.payload.raw = plain;
+        return true;
     }
 };
 

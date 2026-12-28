@@ -44,6 +44,7 @@ public:
     // Alpha-Beta Budaması ile en uygun tahliye düğümünü bulma
     // Gelen yük node_id'ye geldi ama orası doluysa nereye sapmalı?
     [[nodiscard]] static uint8_t find_optimal_reroute(const TopologyState& current_state, uint8_t target_node, [[maybe_unused]] int depth = 2) noexcept {
+        if (target_node >= 8) return 0;
         uint8_t best_node = target_node;
         int32_t min_cost = std::numeric_limits<int32_t>::max();
 

@@ -3,6 +3,8 @@
 #include "../security/secure_cache_cell.hpp"
 #include "../ai/contextual_bandit.hpp"
 #include "../protocol/reorder_buffer.hpp"
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,28 +22,43 @@ struct QueryResult {
 
 class alignas(64) HybridDatabaseEngine {
 private:
+    struct SpinGuard {
+        std::atomic_flag& flag;
+        explicit SpinGuard(std::atomic_flag& f) noexcept : flag(f) {
+            while (flag.test_and_set(std::memory_order_acquire)) {
+            }
+        }
+        ~SpinGuard() noexcept { flag.clear(std::memory_order_release); }
+        SpinGuard(const SpinGuard&) = delete;
+        SpinGuard& operator=(const SpinGuard&) = delete;
+    };
+
     ai::FastContextualBandit bandit_{};
     protocol::ReorderBuffer<16> ingest_buffer_{};
+    std::atomic_flag op_lock_ = ATOMIC_FLAG_INIT;
 
     // Telemetri sayaçları
-    uint64_t total_writes_{0};
-    uint64_t total_reads_{0};
+    std::atomic<uint64_t> total_writes_{0};
+    std::atomic<uint64_t> total_reads_{0};
 
 public:
     HybridDatabaseEngine() noexcept = default;
 
     // Gelen 64B SecureCacheCell hücresini sisteme alma ve yönlendirme
     [[nodiscard]] bool ingest_record(const security::SecureCacheCell& cell) noexcept {
+        SpinGuard guard(op_lock_);
+
         // Önce paketi sıralı tampona al
         if (!ingest_buffer_.receive_packet(cell)) {
             return false;
         }
 
-        total_writes_++;
+        const uint64_t writes = total_writes_.fetch_add(1, std::memory_order_relaxed) + 1;
+        const uint64_t reads = total_reads_.load(std::memory_order_relaxed);
 
         // Mevcut iş yükü özelliklerini hazırla
         // [Erişim Sıklığı, Yazma/Okuma Oranı, Paket Boyutu, Kuyruk Derinliği]
-        float wr_ratio = total_reads_ == 0 ? 10.0f : static_cast<float>(total_writes_) / static_cast<float>(total_reads_);
+        float wr_ratio = reads == 0 ? 10.0f : static_cast<float>(writes) / static_cast<float>(reads);
         std::array<float, 4> context = {
             1.0f,
             std::clamp(wr_ratio / 5.0f, 0.0f, 1.0f),
@@ -69,7 +86,7 @@ public:
 
     // Sorgulama fonksiyonu (SQL tabanlı)
     [[nodiscard]] QueryResult execute_query(std::string_view sql) {
-        total_reads_++;
+        total_reads_.fetch_add(1, std::memory_order_relaxed);
         QueryResult res;
 
         // Analitik sorgu tespiti (DuckDB'ye pasla)
@@ -90,8 +107,12 @@ public:
         return res;
     }
 
-    [[nodiscard]] uint64_t get_writes() const noexcept { return total_writes_; }
-    [[nodiscard]] uint64_t get_reads() const noexcept { return total_reads_; }
+    [[nodiscard]] uint64_t get_writes() const noexcept {
+        return total_writes_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] uint64_t get_reads() const noexcept {
+        return total_reads_.load(std::memory_order_relaxed);
+    }
 };
 
 } // namespace octulip::storage

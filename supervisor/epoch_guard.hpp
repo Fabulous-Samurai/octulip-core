@@ -24,6 +24,7 @@ class EpochGuard {
     [[nodiscard]] static core::BankPayload* acquire_feed_lossless(
         OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
     {
+        if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
         uint32_t pauses = 1;
         while (true) {
             if (auto* slot = supervisor.grant_feed_slot(pool_id); slot != nullptr) return slot;
@@ -34,6 +35,7 @@ class EpochGuard {
     [[nodiscard]] static core::BankPayload* acquire_grain_lossless(
         OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
     {
+        if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
         uint32_t pauses = 1;
         while (true) {
             if (auto* slot = supervisor.grant_grain_slot(pool_id); slot != nullptr) return slot;
@@ -44,6 +46,7 @@ class EpochGuard {
     [[nodiscard]] static core::BankPayload* acquire_harvest_lossless(
         OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
     {
+        if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
         uint32_t pauses = 1;
         while (true) {
             if (auto* slot = supervisor.grant_harvest_slot(pool_id); slot != nullptr) return slot;
@@ -54,8 +57,19 @@ class EpochGuard {
     static void release_harvest_lossless(
         OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
     {
+        if (pool_id >= octulip::core::POOL_COUNT) return;
         uint32_t pauses = 1;
         while (!supervisor.release_harvest_slot(pool_id)) {
+            backoff(pauses);
+        }
+    }
+
+    static void release_harvest_lossless(
+        OctahedralMemorySupervisor& supervisor, uint8_t pool_id, core::BankPayload* bank) noexcept
+    {
+        if (pool_id >= octulip::core::POOL_COUNT || !bank) return;
+        uint32_t pauses = 1;
+        while (!supervisor.release_harvest_slot(pool_id, bank)) {
             backoff(pauses);
         }
     }

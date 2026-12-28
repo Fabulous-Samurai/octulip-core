@@ -61,6 +61,7 @@ public:
     // Reward: [0.0 (Kötü/Tıkalı) -> 1.0 (Mükemmel/Ultra hızlı)]
     void update(RouteAction action, const std::array<float, NUM_FEATURES>& context, float reward) noexcept {
         const size_t a = static_cast<size_t>(action);
+        if (a >= NUM_ACTIONS) return;
 
         // Hata gradyanı: (Hedef Reward - Mevcut Tahmin)
         float current_pred = 0.0f;

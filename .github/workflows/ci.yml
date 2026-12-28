@@ -44,7 +44,11 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d | head -n 1)
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d -print -quit)
+          if [ -z "$DUCKDB_DIR" ]; then
+            echo "ERROR: DuckDB release_linux_amd64 directory not found" >&2
+            exit 1
+          fi
           echo "Found DuckDB in: $DUCKDB_DIR"
           ls -la "$DUCKDB_DIR"
           sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/
@@ -73,10 +77,46 @@ jobs:
           OCTULIP_WCET_SKIP_GATES: "1"
         run: ctest --test-dir ${{ matrix.build_dir }} -LE wcet --output-on-failure
 
+      - name: Install layout smoke check
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --install ${{ matrix.build_dir }} --prefix /tmp/octulip-install-${{ matrix.build_dir }}
+          test ! -f /tmp/octulip-install-${{ matrix.build_dir }}/include/octulip/security/license_manager.hpp
+          test -f /tmp/octulip-install-${{ matrix.build_dir }}/include/octulip/ipc/shm_seqlock_channel.hpp
+          test -f /tmp/octulip-install-${{ matrix.build_dir }}/include/octulip/ipc/shm_spsc_channel.hpp
+
+      - name: Private ROS 2 IPC extension check (if present)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d extensions/ros2_ipc ]; then
+            clang++ -std=c++26 -O2 -g ${{ matrix.flags }} -pthread \
+              -I . -I include -I extensions/ros2_ipc/include \
+              extensions/ros2_ipc/tests/test_ros2_bridge_pod.cpp -lrt \
+              -o /tmp/test_ros2_bridge_pod
+            /tmp/test_ros2_bridge_pod
+          else
+            echo "extensions/ros2_ipc not present (public octulip-core); skipping."
+          fi
+
   arm64:
-    name: Linux ARM64 (ubuntu-24.04-arm · Core Release)
+    name: Linux ARM64 (ubuntu-24.04-arm · FlightTelemetry ${{ matrix.ext }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ext: "OFF"
+            build_dir: build-arm64-off
+            ext_flag: "OFF"
+            ext_test_flag: "OFF"
+          - ext: "ON"
+            build_dir: build-arm64-on
+            ext_flag: "ON"
+            ext_test_flag: "ON"
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -90,7 +130,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "*arm64*" -o -name "*aarch64*" \) | head -n 1 || true)
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "*arm64*" -o -name "*aarch64*" \) -print -quit)
           if [ -n "$DUCKDB_DIR" ]; then
             sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/ || true
             sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/ || true
@@ -103,18 +143,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build-arm64 -G Ninja \
+          cmake -S . -B ${{ matrix.build_dir }} -G Ninja \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=ON
+            -DBUILD_TESTING=ON \
+            -DOCTULIP_EXT_FLIGHT_TELEMETRY=${{ matrix.ext_flag }} \
+            -DOCTULIP_EXT_FLIGHT_TELEMETRY_TESTS=${{ matrix.ext_test_flag }}
 
       - name: Build
-        run: cmake --build build-arm64 --parallel
+        run: cmake --build ${{ matrix.build_dir }} --parallel
 
       - name: Test (exclude WCET)
         env:
           OCTULIP_WCET_SKIP_GATES: "1"
-        run: ctest --test-dir build-arm64 -LE wcet --output-on-failure
+        run: ctest --test-dir ${{ matrix.build_dir }} -LE wcet --output-on-failure
 
   sonarcloud:
     name: SonarCloud
@@ -135,7 +177,11 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d | head -n 1)
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d -print -quit)
+          if [ -z "$DUCKDB_DIR" ]; then
+            echo "ERROR: DuckDB release_linux_amd64 directory not found" >&2
+            exit 1
+          fi
           echo "Found DuckDB in: $DUCKDB_DIR"
           ls -la "$DUCKDB_DIR"
           sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/
@@ -219,9 +265,6 @@ jobs:
         run: |
           set -euo pipefail
           cd specs
-          if [ ! -f tla2tools.jar ]; then
-            curl -fsSL -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
-          fi
 
           run_positive() {
             local name="$1" cfg="$2" tla="$3"
@@ -255,3 +298,35 @@ jobs:
             exit 1
           fi
           echo "=== TLC2 ALL MODELS VERIFIED (6 PASS + 1 NEGATIVE CONTROL CAUGHT) ==="
+
+  lean4-proofs:
+    name: Lean 4 Machine-Checked Core Proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install elan & Lean toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          TOOLCHAIN=$(tr -d '[:space:]' < verify/lean4/lean-toolchain)
+          elan toolchain install "${TOOLCHAIN}"
+          elan default "${TOOLCHAIN}"
+
+      - name: Build Lean 4 proofs & enforce zero-sorry
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd verify/lean4
+          lake build
+          if grep -rnE '\b(sorry|axiom|admit)\b' OctulipCore/; then
+            echo "ERROR: Forbidden proof placeholder found in OctulipCore/" >&2
+            exit 1
+          fi
+          echo "=== LEAN 4 CORE PROOFS VERIFIED (0 sorry / 0 axiom / 0 admit) ==="

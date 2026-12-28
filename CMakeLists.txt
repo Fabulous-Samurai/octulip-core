@@ -1,10 +1,10 @@
-cmake_minimum_required(VERSION 3.28...4.5) # Compatible with Ubuntu 24.04 CMake 3.28; no 3.31-only features used
+cmake_minimum_required(VERSION 3.31...4.5)
 
-project(Octulip VERSION 2.3.0 LANGUAGES C CXX)
+project(Octulip VERSION 2.4.0 LANGUAGES C CXX)
 
 
 
-# C++26 and C23 standards
+# C++26 ve C23 Standardı
 
 set(CMAKE_CXX_STANDARD 26)
 
@@ -18,16 +18,9 @@ set(CMAKE_C_STANDARD 23)
 
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-# Subproject-friendly defaults (zero-friction FetchContent / add_subdirectory)
-option(OCTULIP_ENABLE_DUCKDB "Enable DuckDB telemetry bridge" ON)
-option(OCTULIP_BUILD_TESTS "Build Octulip test suite" ${PROJECT_IS_TOP_LEVEL})
-option(OCTULIP_BUILD_BENCHMARKS "Build Octulip benchmarks" ${PROJECT_IS_TOP_LEVEL})
-option(OCTULIP_BUILD_EXAMPLES "Build Octulip examples" ${PROJECT_IS_TOP_LEVEL})
-option(OCTULIP_BUILD_BACH "Build Bach Neuro-Symbolic Engine & Tools" ${PROJECT_IS_TOP_LEVEL})
 
 
-
-# clangd / IDE integration: compile commands JSON (Ninja/Make generator)
+# clangd / IDE entegrasyonu: derleme komutlari JSON'u (Ninja/Make generator)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -35,12 +28,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ---------------------------------------------------------------------------
 
-# 1. COMPILER FLAGS (Platform-independent)
+# 1. DERLEYİCİ AYARLARI (Platform Bağımsız)
 
 # ---------------------------------------------------------------------------
 
 add_library(octulip_compiler_flags INTERFACE)
 
+
+option(OCTULIP_ENABLE_NATIVE_ARCH "Enable -march=native on non-cross-compiled x86_64 builds" OFF)
 
 
 if(MSVC)
@@ -57,7 +52,7 @@ else()
 
         -Wall -Wextra -Wpedantic
 
-        -O3
+        $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O3>
 
     )
 
@@ -77,7 +72,7 @@ else()
 
     check_cxx_compiler_flag("-march=native" OCTULIP_HAS_MARCH_NATIVE)
 
-    if(OCTULIP_HAS_MARCH_NATIVE)
+    if(OCTULIP_ENABLE_NATIVE_ARCH AND NOT CMAKE_CROSSCOMPILING AND OCTULIP_HAS_MARCH_NATIVE)
 
       target_compile_options(octulip_compiler_flags INTERFACE -march=native)
 
@@ -96,6 +91,10 @@ else()
 endif()
 
 
+if(NOT WIN32)
+  find_package(Threads REQUIRED)
+  target_link_libraries(octulip_compiler_flags INTERFACE Threads::Threads)
+endif()
 
 # ---------------------------------------------------------------------------
 
@@ -115,7 +114,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-# 2. EXTERNAL DEPENDENCIES
+# 2. DIŞ BAĞIMLILIKLAR
 
 # ---------------------------------------------------------------------------
 
@@ -147,11 +146,7 @@ else()
 
   else()
 
-    if(OCTULIP_BUILD_TESTS OR OCTULIP_BUILD_BENCHMARKS OR OCTULIP_BUILD_EXAMPLES)
-      message(FATAL_ERROR "Google Highway (hwy) bulunamadi! Lutfen vcpkg veya MSYS2 uzerinden kurun.")
-    else()
-      message(STATUS "Google Highway (hwy) not found; skipping (not required for octulip::core).")
-    endif()
+    message(FATAL_ERROR "Google Highway (hwy) bulunamadi! Lutfen vcpkg veya MSYS2 uzerinden kurun.")
 
   endif()
 
@@ -176,16 +171,15 @@ if(TARGET SQLite::SQLite3 AND NOT TARGET SQLite3::SQLite3)
   add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
 endif()
 
-if(OCTULIP_ENABLE_DUCKDB)
-  find_library(DUCKDB_LIB NAMES duckdb REQUIRED)
-  find_path(DUCKDB_INCLUDE_DIR NAMES duckdb.h)
-endif()
+find_library(DUCKDB_LIB NAMES duckdb HINTS "$ENV{USERPROFILE}/.local/duckdb/lib" REQUIRED)
+
+find_path(DUCKDB_INCLUDE_DIR NAMES duckdb.h HINTS "$ENV{USERPROFILE}/.local/duckdb/include")
 
 
 
 # ---------------------------------------------------------------------------
 
-# SANITIZER SUPPORT
+# SANITIZER DESTEĞİ
 
 # ---------------------------------------------------------------------------
 
@@ -194,7 +188,7 @@ option(OCTULIP_ENABLE_SANITIZERS "Enable Address and Undefined Sanitizers" OFF)
 option(OCTULIP_ENABLE_TSAN "Enable ThreadSanitizer instead of ASan (GNU/Clang only)" OFF)
 
 # ---------------------------------------------------------------------------
-# TRACY PROFILER SUPPORT (Default OFF — Zero Runtime / Binary Overhead)
+# TRACY PROFILER DESTEĞİ (Varsayılan OFF — Sıfır Runtime / Binary Overhead)
 # ---------------------------------------------------------------------------
 option(OCTULIP_ENABLE_TRACY "Enable Tracy Profiler instrumentation (OFF by default)" OFF)
 
@@ -226,45 +220,58 @@ endif()
 
 
 
-if(OCTULIP_ENABLE_SANITIZERS)
+if(OCTULIP_ENABLE_SANITIZERS AND OCTULIP_ENABLE_TSAN)
+  message(FATAL_ERROR "OCTULIP_ENABLE_SANITIZERS (ASan+UBSan) and OCTULIP_ENABLE_TSAN cannot be enabled simultaneously.")
+endif()
 
+if(OCTULIP_ENABLE_TSAN)
   if(MSVC)
-
-    message(STATUS "MSVC ASan aktif ediliyor...")
-
-    target_compile_options(octulip_compiler_flags INTERFACE /fsanitize=address)
-
-    target_link_options(octulip_compiler_flags INTERFACE /fsanitize=address)
-
-  else()
-
-    if(OCTULIP_ENABLE_TSAN)
-
-      message(STATUS "ThreadSanitizer aktif (ASan/UBSan yerine)...")
-
-      set(SANITIZER_FLAGS -fsanitize=thread -fno-omit-frame-pointer -g)
-
-    else()
-
-      message(STATUS "AddressSanitizer + UBSan aktif...")
-
-      set(SANITIZER_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer -g)
-
-    endif()
-
-    target_compile_options(octulip_compiler_flags INTERFACE ${SANITIZER_FLAGS})
-
-    target_link_options(octulip_compiler_flags INTERFACE ${SANITIZER_FLAGS})
-
+    message(FATAL_ERROR "OCTULIP_ENABLE_TSAN is only supported on GNU/Clang toolchains.")
   endif()
-
+  message(STATUS "ThreadSanitizer aktif...")
+  set(SANITIZER_FLAGS -fsanitize=thread -fno-omit-frame-pointer -g)
+  target_compile_options(octulip_compiler_flags INTERFACE ${SANITIZER_FLAGS})
+  target_link_options(octulip_compiler_flags INTERFACE ${SANITIZER_FLAGS})
+elseif(OCTULIP_ENABLE_SANITIZERS)
+  if(MSVC)
+    message(STATUS "MSVC ASan aktif ediliyor...")
+    target_compile_options(octulip_compiler_flags INTERFACE /fsanitize=address)
+    target_link_options(octulip_compiler_flags INTERFACE /fsanitize=address)
+  else()
+    message(STATUS "AddressSanitizer + UBSan aktif...")
+    set(SANITIZER_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer -g)
+    target_compile_options(octulip_compiler_flags INTERFACE ${SANITIZER_FLAGS})
+    target_link_options(octulip_compiler_flags INTERFACE ${SANITIZER_FLAGS})
+  endif()
 endif()
 
 
 
 # ---------------------------------------------------------------------------
+# 2b. OPEN-CORE & MODULAR FEATURE OPTIONS
+# ---------------------------------------------------------------------------
+option(OCTULIP_ENABLE_LICENSING "Enable commercial LicenseManager in C-API" ON)
+if(OCTULIP_ENABLE_LICENSING AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/security/license_manager.hpp")
+  message(STATUS "security/license_manager.hpp not found; building open-core mode (OCTULIP_ENABLE_LICENSING=OFF)")
+  set(OCTULIP_ENABLE_LICENSING OFF CACHE BOOL "Enable commercial LicenseManager in C-API" FORCE)
+endif()
 
-# 3. CORE LIBRARY (OCTULIP SHARED)
+option(OCTULIP_BUILD_GPU "Include simulated GPU dispatcher in C-API" ON)
+
+# Zero-dependency header-only core target (for downstream robotics / ROS 2 / C++ consumers)
+add_library(octulip_core INTERFACE)
+add_library(Octulip::octulip_core ALIAS octulip_core)
+target_include_directories(octulip_core INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/octulip>
+)
+target_compile_features(octulip_core INTERFACE cxx_std_26)
+
+# ---------------------------------------------------------------------------
+
+# 3. ANA KÜTÜPHANE (OCTULIP SHARED)
 
 # ---------------------------------------------------------------------------
 
@@ -278,8 +285,6 @@ add_library(octulip SHARED
 
 )
 
-add_library(octulip::core ALIAS octulip)
-
 
 
 target_include_directories(octulip
@@ -292,13 +297,15 @@ target_include_directories(octulip
 
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/c_api>
 
-        $<INSTALL_INTERFACE:include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/octulip>
 
 )
 
 
 
-if(OCTULIP_ENABLE_DUCKDB AND DUCKDB_INCLUDE_DIR)
+if(DUCKDB_INCLUDE_DIR)
 
   target_include_directories(octulip PUBLIC $<BUILD_INTERFACE:${DUCKDB_INCLUDE_DIR}>)
 
@@ -307,6 +314,10 @@ endif()
 
 
 target_compile_definitions(octulip PRIVATE OCTULIP_BUILD_SHARED)
+target_compile_definitions(octulip PRIVATE
+    OCTULIP_ENABLE_LICENSING=$<IF:$<BOOL:${OCTULIP_ENABLE_LICENSING}>,1,0>
+    OCTULIP_BUILD_GPU=$<IF:$<BOOL:${OCTULIP_BUILD_GPU}>,1,0>
+)
 
 target_compile_definitions(octulip INTERFACE OCTULIP_USE_SHARED)
 
@@ -316,7 +327,7 @@ target_link_libraries(octulip
 
     PUBLIC
 
-        $<$<BOOL:${OCTULIP_ENABLE_DUCKDB}>:${DUCKDB_LIB}>
+        ${DUCKDB_LIB}
 
     PRIVATE
 
@@ -332,7 +343,9 @@ if(WIN32)
 
   target_link_libraries(octulip PUBLIC powrprof)
 
-  target_compile_definitions(octulip PUBLIC VK_USE_PLATFORM_WIN32_KHR)
+  if(OCTULIP_BUILD_GPU)
+    target_compile_definitions(octulip PUBLIC VK_USE_PLATFORM_WIN32_KHR)
+  endif()
 
 endif()
 
@@ -340,7 +353,7 @@ endif()
 
 # ---------------------------------------------------------------------------
 
-# 4. INSTALL AND PACKAGING
+# 4. KURULUM (INSTALL) VE PAKETLEME
 
 # ---------------------------------------------------------------------------
 
@@ -350,7 +363,7 @@ include(CMakePackageConfigHelpers)
 
 
 
-install(TARGETS octulip
+install(TARGETS octulip octulip_core
 
     EXPORT OctulipTargets
 
@@ -368,6 +381,8 @@ install(TARGETS octulip
 
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip)
 
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/include)
+
 install(FILES c_api/octulip_c_api.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip)
 
 install(FILES c_api/octulip_rt.h     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip)
@@ -376,9 +391,34 @@ install(FILES c_api/octulip_ai.h     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/oct
 
 install(FILES c_api/maestro_abi.h    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip OPTIONAL)
 
-install(FILES runtime/core_runtime_engine.hpp   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/runtime)
+install(FILES
+    c_api/octulip_c_api.h
+    c_api/octulip_rt.h
+    c_api/octulip_ai.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/c_api
+)
 
-install(FILES storage/duckdb_telemetry_bridge.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/storage)
+install(FILES c_api/maestro_abi.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/c_api OPTIONAL)
+
+install(DIRECTORY backend/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/backend    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
+install(DIRECTORY core/       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/core       FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
+install(DIRECTORY supervisor/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/supervisor FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
+install(DIRECTORY protocol/   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/protocol   FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
+install(DIRECTORY colony/     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/colony     FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
+install(DIRECTORY simd/       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/simd       FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
+install(DIRECTORY ai/         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/ai         FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
+install(DIRECTORY security/   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/security   FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp" PATTERN "license_manager.hpp" EXCLUDE)
+
+install(DIRECTORY runtime/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/runtime    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
+install(DIRECTORY storage/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/storage    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 
 
 
@@ -436,8 +476,13 @@ install(FILES
 
 # ---------------------------------------------------------------------------
 
-if(OCTULIP_BUILD_TESTS)
 include(CTest)
+
+# Built-in test license key: enabled only for test builds.
+option(OCTULIP_ENABLE_TEST_LICENSE "Enable the built-in test license key (test builds only)" ${BUILD_TESTING})
+if(OCTULIP_ENABLE_TEST_LICENSE)
+  target_compile_definitions(octulip_compiler_flags INTERFACE OCTULIP_ENABLE_TEST_LICENSE=1)
+endif()
 
 find_package(GTest QUIET)
 
@@ -546,7 +591,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- Core component tests (v1.8-1.9) ---
+  # --- Çekirdek bileşen testleri (v1.8-1.9) ---
 
   octulip_test(WorkStealing      tests/test_work_stealing.cpp)
 
@@ -572,7 +617,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- ECS and parallel dispatch ---
+  # --- ECS ve paralel dağıtım ---
 
   add_executable(test_ecs_parallel tests/test_ecs_parallel.cpp)
 
@@ -586,7 +631,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- Security and cryptography ---
+  # --- Güvenlik ve kripto ---
 
   octulip_test(SecureCell        tests/test_secure_cell.cpp)
 
@@ -608,7 +653,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
 
 
-  # --- Telemetry and ECS variants ---
+  # --- Telemetri ve ECS varyantları ---
 
   octulip_test(CoreStats         tests/test_core_stats.cpp)
 
@@ -680,14 +725,77 @@ if(BUILD_TESTING AND GTest_FOUND)
   octulip_test_hwy(HeterogeneousDispatcher tests/test_heterogeneous_dispatcher.cpp)
 
   octulip_test(CoverageGaps      tests/test_coverage_gaps.cpp)
+  target_compile_definitions(test_CoverageGaps PRIVATE OCTULIP_ENABLE_KEYGEN=1)
+
+  # --- Guvenlik regresyon testleri ---
+  octulip_test_hwy(SecurityModels tests/test_model_file_security.cpp)
+
+  octulip_test_hwy(SecurityHTTPServer tests/test_http_server_security.cpp)
+  if(WIN32)
+    target_link_libraries(test_SecurityHTTPServer PRIVATE ws2_32)
+  endif()
+
+  add_executable(test_SecurityWSBridge tests/test_ws_bridge_security.cpp)
+  target_include_directories(test_SecurityWSBridge PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(test_SecurityWSBridge PRIVATE
+      octulip_compiler_flags GTest::gtest GTest::gtest_main)
+  if(WIN32)
+    target_link_libraries(test_SecurityWSBridge PRIVATE ws2_32 winmm)
+  else()
+    target_link_libraries(test_SecurityWSBridge PRIVATE pthread)
+  endif()
+  add_test(NAME SecurityWSBridge COMMAND test_SecurityWSBridge)
+
+  add_executable(test_SecurityCliCapi tests/test_cli_capi_security.cpp)
+  target_include_directories(test_SecurityCliCapi PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(test_SecurityCliCapi PRIVATE
+      octulip octulip_compiler_flags GTest::gtest)
+  if(NOT WIN32)
+    target_link_libraries(test_SecurityCliCapi PRIVATE pthread)
+  endif()
+  add_test(NAME SecurityCliCapi COMMAND test_SecurityCliCapi)
+
+  # --- Cross-process shared-memory IPC & arena-backed ChaseLev tests ---
+  add_executable(test_ShmIpc tests/test_shm_ipc.cpp)
+  target_link_libraries(test_ShmIpc PRIVATE octulip_core GTest::gtest)
+  if(NOT WIN32)
+    target_link_libraries(test_ShmIpc PRIVATE pthread rt)
+  endif()
+  add_test(NAME ShmIpc COMMAND test_ShmIpc)
+
+  # --- Model loader fuzzer (libFuzzer, Clang only, OFF by default) ---
+  option(OCTULIP_BUILD_FUZZERS "Build libFuzzer targets for model loaders (Clang only)" OFF)
+  if(OCTULIP_BUILD_FUZZERS)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      add_executable(fuzz_model_loaders tests/fuzz_model_loaders.cpp)
+      target_include_directories(fuzz_model_loaders PRIVATE
+          ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+      target_compile_options(fuzz_model_loaders PRIVATE -fsanitize=fuzzer,address -fno-omit-frame-pointer)
+      target_link_options(fuzz_model_loaders PRIVATE -fsanitize=fuzzer,address)
+      target_link_libraries(fuzz_model_loaders PRIVATE octulip octulip_compiler_flags ${HWY_TARGET})
+      if(WIN32)
+        target_link_libraries(fuzz_model_loaders PRIVATE ws2_32 winmm)
+      else()
+        target_link_libraries(fuzz_model_loaders PRIVATE pthread)
+      endif()
+    else()
+      message(WARNING "OCTULIP_BUILD_FUZZERS requires Clang; skipping fuzz_model_loaders")
+    endif()
+  endif()
 
   # --- CTest Etiketleme (fast / stress / wcet) ---
+  if(TEST PetalSlab)
+    set_tests_properties(PetalSlab PROPERTIES LABELS "fast")
+  endif()
   set_tests_properties(
-      PetalSlab CAPI RtGuard Bandit SIMDMath SecureCell Obfuscation
+      CAPI RtGuard Bandit SIMDMath SecureCell Obfuscation
       Hypercube AtomicSupervisor TrenchWarfare CellularAllocator SentinelTCell
       CoreStats FractalEcs BloomFilter GpuDispatch V140Consolidation
       AdaptiveAllocator TieredMemory HeterogeneousDispatcher
-      CoverageGaps sprint1_verification sprint2_supervisor_tests
+      CoverageGaps SecurityModels SecurityHTTPServer SecurityWSBridge SecurityCliCapi ShmIpc
+      sprint1_verification sprint2_supervisor_tests
       Sprint4Simd Sprint5Inference Sprint7Ecs Sprint8SecureCell Sprint9Reorder
       OctulipCore HybridStorage
       PROPERTIES LABELS "fast"
@@ -706,8 +814,9 @@ if(BUILD_TESTING AND GTest_FOUND)
       PROPERTIES LABELS "wcet;stress" RUN_SERIAL TRUE
   )
 
+  # Previously quarantined legacy tests are now re-enabled after ownership & codec fixes.
+
 endif()
-endif() # OCTULIP_BUILD_TESTS
 
 
 
@@ -717,11 +826,11 @@ endif() # OCTULIP_BUILD_TESTS
 
 # ---------------------------------------------------------------------------
 
-option(BUILD_BENCHMARKS "Build Octulip benchmarks" ${OCTULIP_BUILD_BENCHMARKS})
+option(BUILD_BENCHMARKS "Build Octulip benchmarks" ON)
 
 
 
-if(OCTULIP_BUILD_BENCHMARKS AND BUILD_BENCHMARKS)
+if(BUILD_BENCHMARKS)
 
   add_executable(benchmark_enterprise benchmarks/benchmark_suite_enterprise.cpp)
 
@@ -739,21 +848,47 @@ if(OCTULIP_BUILD_BENCHMARKS AND BUILD_BENCHMARKS)
 
   endif()
 
+  if(WIN32)
+
+    set(GRAPHICS_BENCHMARKS
+
+            chaos_window_1m
+
+            solar_system_10k_pmu
+
+            solar_interactive_sim
+
+            agario_sim
+
+        )
+
+    foreach(bench ${GRAPHICS_BENCHMARKS})
+
+      add_executable(${bench} benchmarks/${bench}.cpp)
+
+      target_link_libraries(${bench} PRIVATE
+
+          octulip octulip_compiler_flags octulip_openmp_flags opengl32 gdi32 user32)
+
+    endforeach()
+
+  endif()
+
 endif()
 
 
 
 # ---------------------------------------------------------------------------
 
-# 7. EXAMPLE PROJECTS
+# 7. ÖRNEK PROJELER
 
 # ---------------------------------------------------------------------------
 
-option(BUILD_EXAMPLES "Build Octulip examples" ${OCTULIP_BUILD_EXAMPLES})
+option(BUILD_EXAMPLES "Build Octulip examples" ON)
 
 
 
-if(OCTULIP_BUILD_EXAMPLES AND BUILD_EXAMPLES)
+if(BUILD_EXAMPLES)
 
   add_executable(quickstart examples/quickstart.cpp)
 
@@ -796,17 +931,36 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/ws_telemetry_bridge/ws_telemetry_br
   target_include_directories(octulip_ws_bridge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(octulip_ws_bridge PRIVATE octulip_compiler_flags)
   if(WIN32)
-    target_link_libraries(octulip_ws_bridge PRIVATE ws2_32)
+    target_link_libraries(octulip_ws_bridge PRIVATE ws2_32 winmm)
   else()
     target_link_libraries(octulip_ws_bridge PRIVATE pthread)
+  endif()
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
+  add_executable(octulip_hub main.cpp)
+  target_link_libraries(octulip_hub PRIVATE octulip octulip_compiler_flags)
+  if(WIN32)
+    target_link_libraries(octulip_hub PRIVATE ws2_32 winmm)
   endif()
 endif()
 
 # ---------------------------------------------------------------------------
 # 9. OPTIONAL EXTENSIONS (v2.3.0: default OFF, zero impact on octulip-core)
 # ---------------------------------------------------------------------------
-# Commercial/optional extensions (e.g. flight_telemetry) live in the private
-# octulip monorepo and are excluded from the public octulip-core tree.
+include(CMakeDependentOption)
+option(OCTULIP_EXT_FLIGHT_TELEMETRY "Build optional flight telemetry extension" OFF)
+cmake_dependent_option(
+    OCTULIP_EXT_FLIGHT_TELEMETRY_TESTS
+    "Build tests for optional flight telemetry extension"
+    ON
+    "OCTULIP_EXT_FLIGHT_TELEMETRY;BUILD_TESTING"
+    OFF
+)
+
+if(OCTULIP_EXT_FLIGHT_TELEMETRY)
+  add_subdirectory(extensions/flight_telemetry)
+endif()
 
 
 
@@ -816,11 +970,15 @@ endif()
 
 # 8. BACH NEURO-SYMBOLIC ENGINE & ZIG CLI
 
-#    Vowpal Wabbit, FAISS, and Stockfish were removed; replaced by Maestro
+#    Vowpal Wabbit, FAISS ve Stockfish kaldırıldı; yerine kendi Maestro
 
 #    (Alpha-Beta + Petri Net + LinUCB) ve Harmonics (Mamba+RWKV) motorumuz kondu.
 
 # ---------------------------------------------------------------------------
+
+option(OCTULIP_BUILD_BACH "Build Bach Neuro-Symbolic Engine & Tools" ON)
+
+
 
 if(OCTULIP_BUILD_BACH)
 

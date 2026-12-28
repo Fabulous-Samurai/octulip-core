@@ -27,7 +27,9 @@ OCTULIP_AI_API int32_t octulip_ai_bandit_choose(OctulipBanditHandle h, const flo
 OCTULIP_AI_API int32_t octulip_ai_bandit_update(OctulipBanditHandle h, uint32_t arm,
                                                 const float* context, double reward) {
     if (!h || !context) return -1;
-    static_cast<octulip::ai::LinUcbBandit*>(h)->update(arm, context, reward);
+    auto* bandit = static_cast<octulip::ai::LinUcbBandit*>(h);
+    if (arm >= bandit->arm_count()) return -1;
+    bandit->update(arm, context, reward);
     return 0;
 }
 

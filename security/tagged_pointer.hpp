@@ -1,11 +1,14 @@
 #pragma once
 
+#include <cassert>
 #include <cstdint>
 #include <bit>
 
 namespace octulip::security {
 
-// 48-Bit Virtual Address + 16-Bit Hardware Metadata Tagging
+// 48-Bit Virtual Address + 16-Bit Hardware Metadata Tagging.
+// The address must fit in the low 48 bits; 52-bit (LA57) or 57-bit VAs
+// cannot be represented and fail closed in the constructor.
 template <typename T>
 class TaggedPointer {
 private:
@@ -20,8 +23,12 @@ public:
     constexpr TaggedPointer() noexcept = default;
 
     constexpr TaggedPointer(T* ptr, uint16_t tag) noexcept {
-        uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
-        raw_value_ = (addr & ADDRESS_MASK) | (static_cast<uintptr_t>(tag) << TAG_SHIFT);
+        const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+        const bool representable = (addr & ~ADDRESS_MASK) == 0;
+        assert(representable && "TaggedPointer address exceeds 48-bit VA space");
+        raw_value_ = representable
+            ? ((addr & ADDRESS_MASK) | (static_cast<uintptr_t>(tag) << TAG_SHIFT))
+            : 0;
     }
 
     // İşaretçiyi dereference etmeden CPU yazmacında tek döngüde etiket denetimi

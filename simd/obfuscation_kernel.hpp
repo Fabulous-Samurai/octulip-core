@@ -19,8 +19,9 @@ inline void SoAToAoSoA(const Vec3SOA& soa, AoSoA8x3* aosoa, size_t count) noexce
     const size_t N = Lanes(d); // AVX2 için 8, SSE için 4
 
     size_t block_idx = 0;
-    // Dış döngü 8'erli bloklar halinde gezer
-    for (size_t i = 0; i < count; i += 8) {
+    // Dış döngü 8'erli tam bloklar halinde gezer
+    size_t i = 0;
+    for (; i + 8 <= count; i += 8) {
         auto& block = aosoa[block_idx++];
 
         // Eğer N=8 ise bir kerede, N=4 ise iki kerede bloğu doldurur
@@ -36,6 +37,15 @@ inline void SoAToAoSoA(const Vec3SOA& soa, AoSoA8x3* aosoa, size_t count) noexce
             Store(vz, d, &block.z[j]);
         }
     }
+    if (i < count) {
+        auto& block = aosoa[block_idx];
+        block = AoSoA8x3{};
+        for (size_t j = 0; i + j < count; ++j) {
+            block.x[j] = soa.x[i + j];
+            block.y[j] = soa.y[i + j];
+            block.z[j] = soa.z[i + j];
+        }
+    }
 }
 
 // 2. AoSoA'dan SOA'ya Dönüşüm (GPU -> CPU Alımı İçin)
@@ -44,7 +54,8 @@ inline void AoSoAToSoA(const AoSoA8x3* aosoa, Vec3SOA& soa, size_t count) noexce
     const size_t N = Lanes(d);
 
     size_t block_idx = 0;
-    for (size_t i = 0; i < count; i += 8) {
+    size_t i = 0;
+    for (; i + 8 <= count; i += 8) {
         const auto& block = aosoa[block_idx++];
 
         for (size_t j = 0; j < 8; j += N) {
@@ -57,6 +68,14 @@ inline void AoSoAToSoA(const AoSoA8x3* aosoa, Vec3SOA& soa, size_t count) noexce
             StoreU(vx, d, &soa.x[i + j]);
             StoreU(vy, d, &soa.y[i + j]);
             StoreU(vz, d, &soa.z[i + j]);
+        }
+    }
+    if (i < count) {
+        const auto& block = aosoa[block_idx];
+        for (size_t j = 0; i + j < count; ++j) {
+            soa.x[i + j] = block.x[j];
+            soa.y[i + j] = block.y[j];
+            soa.z[i + j] = block.z[j];
         }
     }
 }

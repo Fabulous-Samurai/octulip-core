@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace octulip::runtime {
@@ -84,9 +85,17 @@ class CoreRuntimeEngine {
         }
 
         // 1. Tum tulip petalleri + ilk slab banklari icin tek blok kilitli RAM tahsisi
-        const size_t total_banks =
-        core::POOL_COUNT * (core::PETALS_PER_POOL + cfg_.initial_slab_banks_per_pool);
-        if (const size_t arena_bytes = total_banks * core::BANK_PAGE_SIZE; !pinned_arena_.allocate(arena_bytes)) {
+        if (cfg_.initial_slab_banks_per_pool > core::MAX_BANK_COUNT) {
+            cleanup_failed_initialize();
+            return false;
+        }
+        const size_t banks_per_pool = core::PETALS_PER_POOL + cfg_.initial_slab_banks_per_pool;
+        size_t total_banks = 0;
+        size_t arena_bytes = 0;
+        if (!checked_mul_size(core::POOL_COUNT, banks_per_pool, total_banks) ||
+            !checked_mul_size(total_banks, core::BANK_PAGE_SIZE, arena_bytes) ||
+            !pinned_arena_.allocate(arena_bytes)) {
+            cleanup_failed_initialize();
             return false;
         }
 
@@ -94,6 +103,7 @@ class CoreRuntimeEngine {
         if (!supervisor_.initialize_in_arena(pinned_arena_.data(),
                                              pinned_arena_.size(),
                                              cfg_.initial_slab_banks_per_pool)) {
+            cleanup_failed_initialize();
             return false;
         }
 
@@ -105,8 +115,14 @@ class CoreRuntimeEngine {
         if (hot_cores.size() > 2) {
             if (cold_core < 0) {
                 cold_core = static_cast<int32_t>(hot_cores.back());
+                hot_cores.pop_back();
+            } else {
+                const uint32_t configured = static_cast<uint32_t>(cold_core);
+                const auto it = std::find(hot_cores.begin(), hot_cores.end(), configured);
+                if (it != hot_cores.end()) {
+                    hot_cores.erase(it);
+                }
             }
-            hot_cores.pop_back();
         }
 
         uint32_t worker_count = cfg_.requested_workers;
@@ -134,7 +150,7 @@ class CoreRuntimeEngine {
         db_cfg.cold_core_id = cold_core;
         telemetry_ = std::make_unique<storage::DuckDBTelemetryBridge>(std::move(db_cfg));
         if (!telemetry_->start()) {
-            runtime_->stop();
+            cleanup_failed_initialize();
             return false;
         }
 
@@ -147,6 +163,7 @@ class CoreRuntimeEngine {
         if (runtime_) {
             runtime_->wait_idle(0);
             runtime_->stop();
+            runtime_.reset();
         }
         if (cfg_.enable_rt_guard) {
             octulip_rt_clock_end(rt_start_ovh_, &rt_end_ovh_, &rt_diag_);
@@ -154,6 +171,7 @@ class CoreRuntimeEngine {
         }
         if (telemetry_) {
             telemetry_->stop();
+            telemetry_.reset();
         }
         pinned_arena_.emergency_release();
         initialized_ = false;
@@ -169,6 +187,7 @@ class CoreRuntimeEngine {
     // SentinelTCell: Bir havuzda bozulma/anomali tespit edildiginde havuzu karantinaya alir
     bool inspect_and_defend_pool(uint8_t pool_id, bool anomaly_detected) noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
+        std::scoped_lock lock(state_mutex_);
         if (anomaly_detected) {
             const auto bit = static_cast<std::byte>(static_cast<uint8_t>(1u << pool_id));
             const uint8_t prev =
@@ -195,6 +214,7 @@ class CoreRuntimeEngine {
 
     bool heal_pool(uint8_t pool_id) noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
+        std::scoped_lock lock(state_mutex_);
         const auto bit = static_cast<std::byte>(static_cast<uint8_t>(1u << pool_id));
         const std::byte clear_bit = ~bit;
         const uint8_t prev = std::atomic_ref<uint8_t>(quarantined_mask_)
@@ -236,6 +256,7 @@ class CoreRuntimeEngine {
                                                   uint8_t* actual_pool_out = nullptr) noexcept {
         const uint8_t routed = route_optimal_pool(preferred_pool);
         if (actual_pool_out) *actual_pool_out = routed;
+        std::scoped_lock lock(state_mutex_);
         if (is_pool_quarantined(routed)) return nullptr;
         return supervisor_.grant_slab_slot(routed);
     }
@@ -269,13 +290,6 @@ class CoreRuntimeEngine {
 
         const float reward = 1.0f / (1.0f + observed_p99_us * 0.01f + steal_ratio + static_cast<float>(alloc_misses));
 
-        if (has_prev_ctx_) {
-            bandit_.update(current_arm_, prev_ctx_.data(), static_cast<double>(reward));
-        }
-        current_arm_  = bandit_.choose(ctx.data());
-        prev_ctx_     = ctx;
-        has_prev_ctx_ = true;
-
         storage::TelemetrySample sample{};
         sample.timestamp_ns = static_cast<uint64_t>(
             std::chrono::steady_clock::now().time_since_epoch().count());
@@ -285,10 +299,20 @@ class CoreRuntimeEngine {
         sample.supervisor_active_bytes   = active_slabs * core::BANK_PAGE_SIZE;
         sample.supervisor_capacity_bytes = cap_slabs * core::BANK_PAGE_SIZE;
         sample.alloc_misses              = alloc_misses;
-        sample.sentinel_isolations       = sentinel_isolations_;
-        sample.bandit_arm                = static_cast<int32_t>(current_arm_);
         sample.p99_latency_us            = observed_p99_us;
         sample.bandit_reward             = reward;
+
+        {
+            std::scoped_lock lock(state_mutex_);
+            if (has_prev_ctx_) {
+                bandit_.update(current_arm_, prev_ctx_.data(), static_cast<double>(reward));
+            }
+            current_arm_  = bandit_.choose(ctx.data());
+            prev_ctx_     = ctx;
+            has_prev_ctx_ = true;
+            sample.sentinel_isolations = sentinel_isolations_;
+            sample.bandit_arm = static_cast<int32_t>(current_arm_);
+        }
 
         telemetry_->push_sample(sample);
     }
@@ -301,6 +325,7 @@ class CoreRuntimeEngine {
             {512,  Adaptive},
             {1024, Eco}
         }};
+        std::scoped_lock lock(state_mutex_);
         return kProfiles[static_cast<size_t>(current_arm_) % kNumTuningArms];
     }
 
@@ -311,14 +336,41 @@ class CoreRuntimeEngine {
     [[nodiscard]] ai::LinUcbBandit& bandit() noexcept { return bandit_; }
     [[nodiscard]] const colony::SentinelTCell<core::POOL_COUNT>& sentinel() const noexcept { return sentinel_; }
     [[nodiscard]] bool is_memory_locked() const noexcept { return pinned_arena_.is_locked(); }
-    [[nodiscard]] bool is_arena_backed() const noexcept { return supervisor_.is_arena_backed(); }
-    [[nodiscard]] uint16_t sentinel_isolations() const noexcept { return sentinel_isolations_; }
+    [[nodiscard]] bool is_arena_backed() const noexcept { return initialized_ && supervisor_.is_arena_backed(); }
+    [[nodiscard]] uint16_t sentinel_isolations() const noexcept {
+        std::scoped_lock lock(state_mutex_);
+        return sentinel_isolations_;
+    }
     [[nodiscard]] uint64_t rt_start_ovh() const noexcept { return rt_start_ovh_; }
     [[nodiscard]] const OctulipRtDiagnosis& rt_diagnosis() const noexcept { return rt_diag_; }
 
     private:
+    static bool checked_mul_size(size_t a, size_t b, size_t& out) noexcept {
+        if (a != 0 && b > (~size_t{0}) / a) return false;
+        out = a * b;
+        return true;
+    }
+
+    void cleanup_failed_initialize() {
+        if (runtime_) {
+            runtime_->stop();
+            runtime_.reset();
+        }
+        if (telemetry_) {
+            telemetry_->stop();
+            telemetry_.reset();
+        }
+        if (cfg_.enable_rt_guard) {
+            octulip_rt_clock_end(rt_start_ovh_, &rt_end_ovh_, &rt_diag_);
+            octulip_rt_process_exit();
+        }
+        pinned_arena_.emergency_release();
+        initialized_ = false;
+    }
+
     CoreEngineConfig cfg_;
     bool initialized_{false};
+    mutable std::mutex state_mutex_;
 
     backend::PinnedMemoryArena pinned_arena_;
     supervisor::OctahedralMemorySupervisor supervisor_;

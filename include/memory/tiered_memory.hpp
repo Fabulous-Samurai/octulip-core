@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <thread>
 #include <type_traits>
 
 #if defined(_WIN32)
@@ -29,6 +30,26 @@
 #endif
 
 namespace octulip::memory {
+
+namespace detail {
+
+struct SpinGuard {
+    std::atomic_flag& flag;
+    explicit SpinGuard(std::atomic_flag& f) noexcept : flag(f) {
+        unsigned spins = 0;
+        while (flag.test_and_set(std::memory_order_acquire)) {
+            if (++spins > 64) {
+                spins = 0;
+                std::this_thread::yield();
+            }
+        }
+    }
+    ~SpinGuard() noexcept { flag.clear(std::memory_order_release); }
+    SpinGuard(const SpinGuard&) = delete;
+    SpinGuard& operator=(const SpinGuard&) = delete;
+};
+
+} // namespace detail
 
 // ----------------------------------------------------------------------------
 // 1. TierTag + Constexpr Policy Table (O(1) lookup, zero heap/branching tree)
@@ -167,7 +188,7 @@ public:
 
     // Lock-free atomic bump allocation (no syscall, no heap alloc).
     [[nodiscard]] std::byte* try_alloc(std::size_t bytes, std::size_t align = Align) noexcept {
-        if (bytes == 0 || !std::has_single_bit(align)) return nullptr;
+        if (bytes == 0 || !std::has_single_bit(align) || align > Align) return nullptr;
         std::size_t cur = cursor_.load(std::memory_order_relaxed);
         for (;;) {
             const std::size_t aligned = (cur + align - 1ULL) & ~(align - 1ULL);
@@ -204,10 +225,13 @@ public:
     static constexpr std::size_t kChunkBytes    = ChunkBytes;
     static constexpr std::size_t kNumChunks     = NumChunks;
     static constexpr std::size_t kTotalCapacity = ChunkBytes * NumChunks;
+    static constexpr std::size_t kChunkAlignBase = std::bit_ceil(ChunkBytes);
+    static constexpr std::size_t kChunkAlignment =
+        (kChunkAlignBase > (~std::size_t{0} >> 1)) ? kChunkAlignBase : (kChunkAlignBase << 1);
 
     using ShieldType = BufferShieldArena<kTotalCapacity, ShieldPercent, Align>;
 
-    struct alignas(Align) Chunk {
+    struct alignas(kChunkAlignment) Chunk {
         std::array<std::byte, ChunkBytes> storage{};
         std::size_t offset{0};
         uint32_t    mission_id{0};
@@ -223,18 +247,47 @@ public:
     };
 
 private:
-    std::array<Chunk, NumChunks> chunks_{};
-    std::size_t                  total_used_{0};
-    ShieldType                   shield_{};
-    std::atomic<void*>           active_route_{nullptr};
-    std::atomic<uint64_t>        sent_{0};
-    std::atomic<uint64_t>        persisted_{0};
-    std::atomic<uint64_t>        dropped_{0};
+    static constexpr std::size_t kMaxShieldMissions = 256;
+
+    std::array<Chunk, NumChunks>             chunks_{};
+    std::size_t                              total_used_{0};
+    ShieldType                               shield_{};
+    std::array<uint32_t, kMaxShieldMissions> shield_missions_{};
+    std::array<bool, kMaxShieldMissions>     shield_mission_live_{};
+    std::size_t                              shield_live_count_{0};
+    bool                                     shield_overflow_untracked_{false};
+    mutable std::atomic_flag                 lock_ = ATOMIC_FLAG_INIT;
+    std::atomic<void*>                       active_route_{nullptr};
+    std::atomic<uint64_t>                    sent_{0};
+    std::atomic<uint64_t>                    persisted_{0};
+    std::atomic<uint64_t>                    dropped_{0};
+
+    void record_shield_mission(uint32_t mission_id) noexcept {
+        std::size_t free_idx = kMaxShieldMissions;
+        for (std::size_t i = 0; i < kMaxShieldMissions; ++i) {
+            if (shield_mission_live_[i]) {
+                if (shield_missions_[i] == mission_id) return;
+            } else if (free_idx == kMaxShieldMissions) {
+                free_idx = i;
+            }
+        }
+        if (free_idx < kMaxShieldMissions) {
+            shield_missions_[free_idx] = mission_id;
+            shield_mission_live_[free_idx] = true;
+            ++shield_live_count_;
+        } else {
+            shield_overflow_untracked_ = true;
+        }
+    }
 
     [[nodiscard]] std::byte* bump_in_chunk(Chunk& c, std::size_t bytes, std::size_t align) noexcept {
+        if (bytes == 0 || !std::has_single_bit(align) || align > kChunkAlignment) return nullptr;
+        if (c.offset > ChunkBytes) return nullptr;
+        if (align - 1ULL > (~std::size_t{0}) - c.offset) return nullptr;
         const std::size_t aligned = (c.offset + align - 1ULL) & ~(align - 1ULL);
         if (aligned > ChunkBytes || bytes > (ChunkBytes - aligned)) return nullptr;
         std::byte* p = c.storage.data() + aligned;
+        if ((reinterpret_cast<std::uintptr_t>(p) & (align - 1ULL)) != 0) return nullptr;
         total_used_ += (aligned + bytes) - c.offset;
         c.offset = aligned + bytes;
         return p;
@@ -246,7 +299,10 @@ public:
     }
 
     [[nodiscard]] static constexpr std::size_t total_capacity() noexcept { return kTotalCapacity; }
-    [[nodiscard]] std::size_t used_bytes() const noexcept { return total_used_; }
+    [[nodiscard]] std::size_t used_bytes() const noexcept {
+        detail::SpinGuard guard(lock_);
+        return total_used_;
+    }
     [[nodiscard]] bool shield_active() const noexcept { return shield_.is_active(); }
     [[nodiscard]] const ShieldType& shield() const noexcept { return shield_; }
     [[nodiscard]] void* active_route_ptr() const noexcept {
@@ -262,6 +318,7 @@ public:
                                        std::size_t align = Align) noexcept {
         OCTULIP_ZONE("BufferShield::RotateOrGuard");
         sent_.fetch_add(1, std::memory_order_relaxed);
+        detail::SpinGuard guard(lock_);
 
         // Guard: Hot -> Cold
         if (!cpn_guard::can_hot_to_cold(meta.tag, meta.estimated_work_ns) ||
@@ -279,6 +336,7 @@ public:
             }
             std::byte* sp = shield_.try_alloc(bytes, align);
             if (sp != nullptr) {
+                record_shield_mission(meta.mission_id);
                 persisted_.fetch_add(1, std::memory_order_release);
                 return {sp, UINT32_MAX, true};
             }
@@ -326,6 +384,7 @@ public:
             OCTULIP_MESSAGE("BufferShield full fallback activated");
         }
         if (std::byte* sp = shield_.try_alloc(bytes, align)) {
+            record_shield_mission(meta.mission_id);
             persisted_.fetch_add(1, std::memory_order_release);
             return {sp, UINT32_MAX, true};
         }
@@ -337,6 +396,7 @@ public:
 
     // O(1) per-chunk bulk reclamation for a completed mission_id
     std::size_t reclaim_mission(uint32_t mission_id) noexcept {
+        detail::SpinGuard guard(lock_);
         std::size_t reclaimed_chunks = 0;
         for (auto& c : chunks_) {
             if (c.in_use && c.mission_id == mission_id) {
@@ -348,7 +408,16 @@ public:
                 ++reclaimed_chunks;
             }
         }
-        if (!cpn_guard::can_cold_to_shield(total_used_, kTotalCapacity) && shield_.used_bytes() == 0) {
+        for (std::size_t i = 0; i < kMaxShieldMissions; ++i) {
+            if (shield_mission_live_[i] && shield_missions_[i] == mission_id) {
+                shield_mission_live_[i] = false;
+                shield_missions_[i] = 0;
+                --shield_live_count_;
+            }
+        }
+        if (!shield_overflow_untracked_ &&
+            shield_live_count_ == 0 &&
+            !cpn_guard::can_cold_to_shield(total_used_, kTotalCapacity)) {
             shield_.reset();
             active_route_.store(chunks_.data(), std::memory_order_release);
         }
@@ -356,6 +425,7 @@ public:
     }
 
     void reset_all() noexcept {
+        detail::SpinGuard guard(lock_);
         for (auto& c : chunks_) {
             c.offset = 0;
             c.mission_id = 0;
@@ -363,6 +433,10 @@ public:
             c.in_use = false;
         }
         total_used_ = 0;
+        shield_mission_live_.fill(false);
+        shield_missions_.fill(0);
+        shield_live_count_ = 0;
+        shield_overflow_untracked_ = false;
         shield_.reset();
         active_route_.store(chunks_.data(), std::memory_order_release);
     }
@@ -431,6 +505,7 @@ template <std::size_t MaxSlots = 16>
 class FrozenArena {
 public:
     static constexpr std::size_t kMaxSlots = MaxSlots;
+    static constexpr uint32_t    kReclaimingBit = 0x80000000u;
 
     struct Slot {
         void*                           page_ptr{nullptr};
@@ -482,6 +557,7 @@ private:
     std::array<Slot, MaxSlots> slots_{};
     std::array<uint32_t, MaxSlots> free_stack_{};
     uint32_t free_top_{0};
+    mutable std::atomic_flag lock_ = ATOMIC_FLAG_INIT;
     std::atomic<uint64_t> active_mask_{0}; // O(1) visibility bitmask (up to 64 slots)
     uint64_t epoch_seq_{1};
 
@@ -494,7 +570,6 @@ private:
             s.page_bytes = 0;
         }
         s.published.store(nullptr, std::memory_order_release);
-        s.readers.store(0, std::memory_order_release);
         s.mission_done.store(false, std::memory_order_release);
         s.view_meta = {};
         s.allocated = false;
@@ -503,6 +578,7 @@ private:
 public:
     FrozenArena() noexcept {
         for (uint32_t i = 0; i < MaxSlots; ++i) {
+            slots_[i].readers.store(kReclaimingBit, std::memory_order_relaxed);
             free_stack_[i] = static_cast<uint32_t>(MaxSlots - 1U - i);
         }
         free_top_ = static_cast<uint32_t>(MaxSlots);
@@ -524,6 +600,7 @@ public:
                                                      FrozenLifetime lifetime,
                                                      bool buffer_full = false) noexcept {
         if (!cpn_guard::can_seal_to_frozen(!src.empty(), buffer_full)) return nullptr;
+        detail::SpinGuard guard(lock_);
         if (!tier_policy(tag).allows_frozen || free_top_ == 0) return nullptr;
 
         const uint32_t idx = free_stack_[--free_top_];
@@ -546,7 +623,6 @@ public:
         s.page_ptr   = page;
         s.page_bytes = aligned_bytes;
         s.allocated  = true;
-        s.readers.store(0, std::memory_order_relaxed);
         s.mission_done.store(false, std::memory_order_relaxed);
 
         s.view_meta = FrozenView{
@@ -561,20 +637,30 @@ public:
             .read_only_locked = true
         };
 
+        // Clear kReclaimingBit AFTER view_meta is complete and BEFORE publish.
+        s.readers.store(0, std::memory_order_release);
         // Single atomic immutable publish (release)
         s.published.store(&s.view_meta, std::memory_order_release);
         active_mask_.fetch_or(1ULL << idx, std::memory_order_release);
         return &s.view_meta;
     }
 
-    // Hot-path safe immutable read acquisition (acquire + reader refcount).
+    // Hot-path safe immutable read acquisition (CAS prevents entering during reclaim).
     [[nodiscard]] ReadGuard acquire_view(uint32_t slot_index) noexcept {
         if (slot_index >= MaxSlots) return {};
         Slot& s = slots_[slot_index];
-        s.readers.fetch_add(1, std::memory_order_acq_rel);
+        uint32_t r = s.readers.load(std::memory_order_acquire);
+        for (;;) {
+            if ((r & kReclaimingBit) != 0) return {};
+            if (s.readers.compare_exchange_weak(r, r + 1u,
+                                                std::memory_order_acq_rel,
+                                                std::memory_order_acquire)) {
+                break;
+            }
+        }
         const FrozenView* v = s.published.load(std::memory_order_acquire);
         if (!v || s.mission_done.load(std::memory_order_acquire)) {
-            s.readers.fetch_sub(1, std::memory_order_release);
+            s.readers.fetch_sub(1u, std::memory_order_release);
             return {};
         }
         return ReadGuard{&s, v};
@@ -584,6 +670,7 @@ public:
     //   - PipelineScoped slots become invisible immediately (atomic nullptr + mask clear).
     //   - ResidentPinned slots stay pinned & visible until explicit unpin().
     std::size_t mark_mission_done(uint32_t mission_id) noexcept {
+        detail::SpinGuard guard(lock_);
         std::size_t marked = 0;
         for (uint32_t i = 0; i < MaxSlots; ++i) {
             Slot& s = slots_[i];
@@ -600,6 +687,7 @@ public:
     // Explicit unpin for ResidentPinned slots (marks eligible for cold reclaim).
     bool unpin(uint32_t slot_index) noexcept {
         if (slot_index >= MaxSlots) return false;
+        detail::SpinGuard guard(lock_);
         Slot& s = slots_[slot_index];
         if (!s.allocated || s.view_meta.lifetime != FrozenLifetime::ResidentPinned) return false;
         s.mission_done.store(true, std::memory_order_release);
@@ -610,30 +698,38 @@ public:
 
     // Cold-core O(1) bulk chunk reclaim for slots where (mission_done && readers == 0).
     std::size_t reclaim_completed() noexcept {
+        detail::SpinGuard guard(lock_);
         std::size_t reclaimed = 0;
         for (uint32_t i = 0; i < MaxSlots; ++i) {
             Slot& s = slots_[i];
-            if (!s.allocated) continue;
-            if (cpn_guard::can_reclaim_frozen(
-                    s.mission_done.load(std::memory_order_acquire),
-                    s.readers.load(std::memory_order_acquire))) {
-                release_slot_pages(s);
-                free_stack_[free_top_++] = i;
-                ++reclaimed;
+            if (!s.allocated || !s.mission_done.load(std::memory_order_acquire)) continue;
+            uint32_t expected = 0;
+            if (!s.readers.compare_exchange_strong(expected, kReclaimingBit,
+                                                   std::memory_order_acq_rel,
+                                                   std::memory_order_acquire)) {
+                continue;
             }
+            release_slot_pages(s);
+            free_stack_[free_top_++] = i;
+            ++reclaimed;
         }
         return reclaimed;
     }
 
     [[nodiscard]] bool is_slot_allocated(uint32_t idx) const noexcept {
-        return idx < MaxSlots && slots_[idx].allocated;
+        if (idx >= MaxSlots) return false;
+        detail::SpinGuard guard(lock_);
+        return slots_[idx].allocated;
     }
 
     [[nodiscard]] uint64_t active_mask() const noexcept {
         return active_mask_.load(std::memory_order_acquire);
     }
 
-    [[nodiscard]] uint32_t free_slots() const noexcept { return free_top_; }
+    [[nodiscard]] uint32_t free_slots() const noexcept {
+        detail::SpinGuard guard(lock_);
+        return free_top_;
+    }
 };
 
 // RAII EpochGuard for PipelineScoped mission lifetime

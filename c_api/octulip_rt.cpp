@@ -20,6 +20,8 @@
   #endif
 #endif
 
+#include <cstdint>
+
 namespace {
 
 using octulip::rt::Environment;
@@ -57,8 +59,11 @@ inline double rtg_ns_per_tick(unsigned calib_ms = 120) {
     std::this_thread::sleep_for(ch::milliseconds(calib_ms));
     const uint64_t c1 = rtg_tick();
     const auto t1 = ch::steady_clock::now();
-    return (ch::duration<double>(t1 - t0).count() * 1e9) /
-           static_cast<double>(c1 - c0);
+    const double elapsed_ns = ch::duration<double, std::nano>(t1 - t0).count();
+    if (c1 <= c0 || elapsed_ns <= 0.0) {
+        return 1.0;
+    }
+    return elapsed_ns / static_cast<double>(c1 - c0);
 }
 
 inline void rtg_boost_warmup(unsigned ms = 150) noexcept {
@@ -112,7 +117,8 @@ OCTULIP_RT_API void octulip_rt_process_exit(void) {
 OCTULIP_RT_API int32_t octulip_rt_thread_enter(uint32_t core_hint) {
 #if defined(_WIN32)
     if (core_hint != OCTULIP_RT_NO_CORE) {
-        DWORD_PTR mask = 1ULL << core_hint;
+        if (core_hint >= sizeof(DWORD_PTR) * 8u) return -1;
+        DWORD_PTR mask = static_cast<DWORD_PTR>(1ULL << core_hint);
         if (!SetThreadAffinityMask(GetCurrentThread(), mask)) return -1;
     }
     if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST)) {

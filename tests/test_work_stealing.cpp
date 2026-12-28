@@ -57,7 +57,7 @@ TEST(WorkStealingValidation, HighThroughputTaskExecution) {
 
     auto task_fn = [](void* arg, uint32_t) {
         auto* counter = static_cast<std::atomic<size_t>*>(arg);
-        counter->fetch_add(1, std::memory_order_relaxed);
+        counter->fetch_add(1, std::memory_order_release);
     };
 
     // Bilincli olarak TUM isler worker 0'a gider: sicak inbox + hirsizlik
@@ -71,15 +71,15 @@ TEST(WorkStealingValidation, HighThroughputTaskExecution) {
     }
 
     ASSERT_TRUE(wait_until([&] {
-        return executed_count.load(std::memory_order_relaxed) >= TOTAL_TASKS;
+        return executed_count.load(std::memory_order_acquire) >= TOTAL_TASKS;
     }, std::chrono::seconds(10)))
         << "Work-stealing execution timed out! Executed: "
-        << executed_count.load() << "/" << TOTAL_TASKS;
+        << executed_count.load(std::memory_order_acquire) << "/" << TOTAL_TASKS;
 
     runtime.stop();
 
     // KESIN esitlik: fazla execution = duplikasyon, eksik = kayip.
-    EXPECT_EQ(executed_count.load(), TOTAL_TASKS);
+    EXPECT_EQ(executed_count.load(std::memory_order_acquire), TOTAL_TASKS);
 }
 
 // ---------------------------------------------------------------------------
@@ -109,11 +109,11 @@ TEST(WorkStealingValidation, WorkStealingActuallyOccurs) {
         // hirsizlar uyanip steal etmeden onceisans verir.
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-        exec_cnt->fetch_add(1, std::memory_order_relaxed);
-        worker_flags->at(worker_id).store(true, std::memory_order_relaxed);
+        exec_cnt->fetch_add(1, std::memory_order_release);
+        worker_flags->at(worker_id).store(true, std::memory_order_release);
 
         if (worker_id != 0) {
-            steal_cnt->fetch_add(1, std::memory_order_relaxed);
+            steal_cnt->fetch_add(1, std::memory_order_release);
         }
     };
 
@@ -130,18 +130,18 @@ TEST(WorkStealingValidation, WorkStealingActuallyOccurs) {
     }
 
     ASSERT_TRUE(wait_until([&] {
-        return executed_count.load(std::memory_order_relaxed) >= TOTAL_TASKS;
+        return executed_count.load(std::memory_order_acquire) >= TOTAL_TASKS;
     }, std::chrono::seconds(10)))
         << "Work-stealing execution timed out!";
 
     runtime.stop();
 
-    EXPECT_EQ(executed_count.load(), TOTAL_TASKS);
-    EXPECT_GT(steal_count.load(), 0) << "Work stealing didn't occur!";
+    EXPECT_EQ(executed_count.load(std::memory_order_acquire), TOTAL_TASKS);
+    EXPECT_GT(steal_count.load(std::memory_order_acquire), 0) << "Work stealing didn't occur!";
 
     size_t active_workers = 0;
     for (uint32_t i = 0; i < WORKERS; ++i) {
-        if (worker_executed[i].load()) {
+        if (worker_executed[i].load(std::memory_order_acquire)) {
             active_workers++;
         }
     }
@@ -180,7 +180,7 @@ TEST(WorkStealingValidation, BulkStress_NoDuplication_1M) {
 
     auto task_fn = [](void* arg, uint32_t) {
         auto* s = static_cast<Slot*>(arg);
-        s->count.fetch_add(1, std::memory_order_relaxed);
+        s->count.fetch_add(1, std::memory_order_release);
         s->done->fetch_add(1, std::memory_order_release);
     };
 
@@ -197,7 +197,7 @@ TEST(WorkStealingValidation, BulkStress_NoDuplication_1M) {
     ASSERT_TRUE(wait_until([&] {
         return done.load(std::memory_order_acquire) >= TOTAL_TASKS;
     }, std::chrono::seconds(30)))
-        << "Bulk stress timed out! Executed: " << done.load()
+        << "Bulk stress timed out! Executed: " << done.load(std::memory_order_acquire)
         << "/" << TOTAL_TASKS;
 
     // 2) Quiesce: stop() join eder -> tum execution'lar biter.
@@ -206,14 +206,14 @@ TEST(WorkStealingValidation, BulkStress_NoDuplication_1M) {
     runtime.stop();
 
     // 3) KESIN toplam: dup = fazla execution burada gorunur.
-    EXPECT_EQ(done.load(), static_cast<uint64_t>(TOTAL_TASKS))
+    EXPECT_EQ(done.load(std::memory_order_acquire), static_cast<uint64_t>(TOTAL_TASKS))
         << "Toplam execution sayisi submitted gorevden farkli!";
 
     // 4) Per-task tarama: 0 = kayip, >1 = dup. Ilk 8 anomaliyi raporla.
     size_t lost = 0, duplicated = 0;
     std::vector<size_t> sample_lost, sample_dup;
     for (size_t i = 0; i < TOTAL_TASKS; ++i) {
-        const uint16_t c = slots[i].count.load(std::memory_order_relaxed);
+        const uint16_t c = slots[i].count.load(std::memory_order_acquire);
         if (c == 0) {
             ++lost;
             if (sample_lost.size() < 8) sample_lost.push_back(i);
@@ -226,7 +226,7 @@ TEST(WorkStealingValidation, BulkStress_NoDuplication_1M) {
     std::printf("\n[WorkStealing] BulkStress 1M: lost=%zu duplicated=%zu "
                 "(total_exec=%llu)\n",
                 lost, duplicated,
-                static_cast<unsigned long long>(done.load()));
+                static_cast<unsigned long long>(done.load(std::memory_order_acquire)));
     if (!sample_lost.empty()) {
         std::printf("  ornek kayip id'ler : ");
         for (const size_t id : sample_lost) std::printf("%zu ", id);
@@ -274,17 +274,17 @@ TEST(WorkStealingValidation, PingPong_NoDuplication) {
         // Bu turun tamamlanmasini bekle (5s timeout). Dup olursa done
         // fazlada ilerler — sonraki turlar yine `<` ile ilerler ve NİHAİ
         // EXPECT_EQ toplam sapmayi yakalar.
-        ASSERT_TRUE(wait_until([&] {
-            return done.load(std::memory_order_acquire) >= i + 1;
-        }, std::chrono::seconds(5)))
+    ASSERT_TRUE(wait_until([&] {
+        return done.load(std::memory_order_acquire) >= i + 1;
+    }, std::chrono::seconds(5)))
             << "Ping-pong round " << i << " stalled at done="
-            << done.load() << " (kayip gorev?).";
+            << done.load(std::memory_order_acquire) << " (kayip gorev?).";
     }
 
     runtime.stop();
 
     // KESIN esitlik: tek fazla execution bile burada patlar.
-    EXPECT_EQ(done.load(), static_cast<uint64_t>(ROUNDS));
+    EXPECT_EQ(done.load(std::memory_order_acquire), static_cast<uint64_t>(ROUNDS));
 }
 
 // ---------------------------------------------------------------------------
@@ -358,7 +358,7 @@ TEST(WorkStealingBranches, BusyWaitIdleTimeoutAndNullTask) {
     std::atomic<uint32_t> executed{0};
     auto fn = [](void* arg, uint32_t) {
         static_cast<std::atomic<uint32_t>*>(arg)->fetch_add(
-            1, std::memory_order_relaxed);
+            1, std::memory_order_release);
     };
     // First a null-fn task: execute_task's if(task.fn) false branch.
     OctulipTask null_task{};
@@ -372,7 +372,7 @@ TEST(WorkStealingBranches, BusyWaitIdleTimeoutAndNullTask) {
         rt.submit(task, 2 + (i % 3));
     }
     ASSERT_TRUE(wait_until([&] {
-        return executed.load(std::memory_order_relaxed) >= kTasks;
+        return executed.load(std::memory_order_acquire) >= kTasks;
     }, std::chrono::seconds(5)));
     ASSERT_TRUE(wait_until([&] {
         return rt.get_stats().total_tasks_executed >= kTasks + 1u;
@@ -392,7 +392,7 @@ TEST(WorkStealingBranches, IdlePoliciesCoreMapAndBackpressure) {
         std::atomic<uint32_t> executed{0};
         auto fn = [](void* arg, uint32_t) {
             static_cast<std::atomic<uint32_t>*>(arg)->fetch_add(
-                1, std::memory_order_relaxed);
+                1, std::memory_order_release);
         };
 
         WorkStealingRuntime rt(2, false, 8, policy, false);
@@ -410,7 +410,7 @@ TEST(WorkStealingBranches, IdlePoliciesCoreMapAndBackpressure) {
             rt.submit(task, WorkStealingRuntime::kRoundRobin);
         }
         ASSERT_TRUE(wait_until([&] {
-            return executed.load(std::memory_order_relaxed) >= kTasks;
+            return executed.load(std::memory_order_acquire) >= kTasks;
         }, std::chrono::seconds(5)))
             << "Idle policy run timed out at policy "
             << static_cast<int>(policy);
@@ -428,12 +428,12 @@ TEST(WorkStealingBranches, IdlePoliciesCoreMapAndBackpressure) {
         OctulipTask task{};
         task.fn = [](void* arg, uint32_t) {
             static_cast<std::atomic<uint32_t>*>(arg)->fetch_add(
-                1, std::memory_order_relaxed);
+                1, std::memory_order_release);
         };
         task.arg = &executed;
         pinned.submit(task, 1);
         ASSERT_TRUE(wait_until([&] {
-            return executed.load(std::memory_order_relaxed) >= 1u;
+            return executed.load(std::memory_order_acquire) >= 1u;
         }, std::chrono::seconds(5)));
         pinned.stop();
         EXPECT_EQ(executed.load(), 1u);
@@ -447,12 +447,12 @@ TEST(WorkStealingBranches, IdlePoliciesCoreMapAndBackpressure) {
         OctulipTask task{};
         task.fn = [](void* arg, uint32_t) {
             static_cast<std::atomic<uint32_t>*>(arg)->fetch_add(
-                1, std::memory_order_relaxed);
+                1, std::memory_order_release);
         };
         task.arg = &executed;
         pinned.submit(task, 0);
         ASSERT_TRUE(wait_until([&] {
-            return executed.load(std::memory_order_relaxed) >= 1u;
+            return executed.load(std::memory_order_acquire) >= 1u;
         }, std::chrono::seconds(5)));
         pinned.stop();
         EXPECT_EQ(executed.load(), 1u);
@@ -469,14 +469,14 @@ TEST(WorkStealingBranches, IdlePoliciesCoreMapAndBackpressure) {
             OctulipTask task{};
             task.fn = [](void* arg, uint32_t) {
                 static_cast<std::atomic<uint32_t>*>(arg)->fetch_add(
-                    1, std::memory_order_relaxed);
+                    1, std::memory_order_release);
             };
             task.arg = &executed;
             task.task_id = i;
             rt.submit(task, 0);
         }
         ASSERT_TRUE(wait_until([&] {
-            return executed.load(std::memory_order_relaxed) >= kTasks;
+            return executed.load(std::memory_order_acquire) >= kTasks;
         }, std::chrono::seconds(10)));
         rt.stop();
         EXPECT_EQ(executed.load(), kTasks);

@@ -66,6 +66,21 @@ uint64_t    vocab_blob_bytes{0};
 static_assert(sizeof(SymphonyV5Header) == 84, "Packed SymphonyV5Header 84 bayt olmalidir!");
 static_assert(RwkvPod<SymphonyV5Header>);
 
+[[nodiscard]] constexpr bool validate_rwkv7_config(const Rwkv7Config& c) noexcept {
+    if (c.vocab_size == 0 || c.hidden_size == 0 || c.intermediate_size == 0 ||
+        c.num_layers == 0 || c.num_heads == 0 || c.head_dim == 0 || c.head_dim > 64) {
+        return false;
+    }
+    if (c.num_layers > 512 || c.hidden_size > 16384 || c.intermediate_size > 16384 ||
+        c.vocab_size > 4194304 || c.w_lora_dim > 4096 || c.a_lora_dim > 4096 ||
+        c.g_lora_dim > 4096 || c.v_lora_dim > 4096) {
+        return false;
+    }
+    if ((c.hidden_size % 32) != 0 || (c.intermediate_size % 32) != 0) return false;
+    if (static_cast<uint64_t>(c.num_heads) * c.head_dim != c.hidden_size) return false;
+    return true;
+}
+
 // ============================================================================
 // RWKV World Greedy Longest-Match Trie Tokenizer (vocab.txt gomulu parser)
 // ============================================================================
@@ -95,6 +110,7 @@ public:
             }
         }
 
+        constexpr uint32_t kMaxVocabId = (1u << 20);
         std::unordered_map<uint32_t, std::string> parsed;
         uint32_t max_id = 0;
         uint32_t line_idx = 0;
@@ -116,11 +132,14 @@ public:
                 size_t sp1 = line.find_first_of(" \t");
                 if (sp1 == std::string_view::npos) continue;
                 uint32_t pid = 0;
+                bool pid_ok = true;
                 for (char c : line.substr(0, sp1)) {
-                    if (c < '0' || c > '9') { pid = UINT32_MAX; break; }
-                    pid = pid * 10u + static_cast<uint32_t>(c - '0');
+                    if (c < '0' || c > '9') { pid_ok = false; break; }
+                    const uint32_t digit = static_cast<uint32_t>(c - '0');
+                    if (pid > (kMaxVocabId - 1u - digit) / 10u) { pid_ok = false; break; }
+                    pid = pid * 10u + digit;
                 }
-                if (pid == UINT32_MAX) continue;
+                if (!pid_ok) continue;
                 id = pid;
 
                 std::string_view rest = line.substr(sp1 + 1);
@@ -146,11 +165,12 @@ public:
                 tok = is_py_lit ? parse_python_literal(line) : std::string(line);
             }
 
+            if (id >= kMaxVocabId) continue;
             if (id > max_id) max_id = id;
             parsed[id] = std::move(tok);
         }
 
-        if (parsed.empty()) return false;
+        if (parsed.empty() || max_id >= kMaxVocabId) return false;
         id_to_bytes_.resize(static_cast<size_t>(max_id) + 1);
         for (auto& [id, bytes] : parsed) {
             id_to_bytes_[id] = bytes;
@@ -493,13 +513,17 @@ public:
     : rt_(nullptr), eco_pool_(std::make_unique<EcoThreadPool>(eco_threads)) {}
 
     [[nodiscard]] bool load_symphony(const std::string& path) {
+        loaded_ = false;
+        clear_views();
         if (!mapped_.open(path)) {
             std::fprintf(stderr, "[Rwkv7Engine] Dosya acilamadi/mmap hatasi: %s\n", path.c_str());
+            clear_views();
             return false;
         }
         if (mapped_.size() < sizeof(SymphonyV5Header)) {
             std::fprintf(stderr, "[Rwkv7Engine] Dosya header'dan kucuk: %zu\n", mapped_.size());
             mapped_.close();
+            clear_views();
             return false;
         }
 
@@ -508,26 +532,32 @@ public:
         if (hdr.magic != 0x59485053u || hdr.version != 5) {
             std::fprintf(stderr, "[Rwkv7Engine] Gecersiz magic/version: 0x%x v%u\n", hdr.magic, hdr.version);
             mapped_.close();
+            clear_views();
             return false;
         }
         cfg_ = hdr.cfg;
-        if ((cfg_.hidden_size % 32) != 0 || (cfg_.intermediate_size % 32) != 0 ||
-            cfg_.head_dim == 0 || cfg_.head_dim > 64 ||
-            cfg_.num_heads * cfg_.head_dim != cfg_.hidden_size) {
-            std::fprintf(stderr, "[Rwkv7Engine] Gecersiz config boyutlari: H=%u I=%u heads=%ux%u\n",
-                         cfg_.hidden_size, cfg_.intermediate_size, cfg_.num_heads, cfg_.head_dim);
+        if (!validate_rwkv7_config(cfg_)) {
+            std::fprintf(stderr, "[Rwkv7Engine] Gecersiz config boyutlari: H=%u I=%u heads=%ux%u L=%u V=%u\n",
+                         cfg_.hidden_size, cfg_.intermediate_size, cfg_.num_heads, cfg_.head_dim,
+                         cfg_.num_layers, cfg_.vocab_size);
             mapped_.close();
+            clear_views();
             return false;
         }
 
-        const size_t q4_bytes   = hdr.total_q4_blocks * sizeof(Q4Block);
-        const size_t f32_bytes  = hdr.total_f32_count * sizeof(float);
-        const size_t emb_bytes  = hdr.total_bf16_emb * sizeof(uint16_t);
-        const size_t need_bytes = sizeof(SymphonyV5Header) + q4_bytes + f32_bytes + emb_bytes + hdr.vocab_blob_bytes;
-        if (mapped_.size() < need_bytes) {
-            std::fprintf(stderr, "[Rwkv7Engine] Eksik dosya boyutu: gercek=%zu beklenen=%zu\n",
-                         mapped_.size(), need_bytes);
+        // Tasmasiz boyut hesabi: toplam dosya boyutu uint64 sinirini asmamali.
+        uint64_t q4_bytes = 0, f32_bytes = 0, emb_bytes = 0, need_bytes = 0;
+        if (!checked_mul_u64(hdr.total_q4_blocks, sizeof(Q4Block), q4_bytes) ||
+            !checked_mul_u64(hdr.total_f32_count, sizeof(float), f32_bytes) ||
+            !checked_mul_u64(hdr.total_bf16_emb, sizeof(uint16_t), emb_bytes) ||
+            !checked_add_u64(sizeof(SymphonyV5Header), q4_bytes, need_bytes) ||
+            !checked_add_u64(need_bytes, f32_bytes, need_bytes) ||
+            !checked_add_u64(need_bytes, emb_bytes, need_bytes) ||
+            !checked_add_u64(need_bytes, hdr.vocab_blob_bytes, need_bytes) ||
+            mapped_.size() < need_bytes) {
+            std::fprintf(stderr, "[Rwkv7Engine] Eksik veya gecersiz dosya boyutu\n");
             mapped_.close();
+            clear_views();
             return false;
         }
 
@@ -543,6 +573,7 @@ public:
                          static_cast<unsigned long long>(hdr.total_f32_count),
                          static_cast<unsigned long long>(hdr.total_bf16_emb));
             mapped_.close();
+            clear_views();
             return false;
         }
         if (hdr.vocab_blob_bytes > 0) {
@@ -550,6 +581,7 @@ public:
                 std::fprintf(stderr, "[Rwkv7Engine] vocab.txt parse hatasi (bytes=%llu)\n",
                              static_cast<unsigned long long>(hdr.vocab_blob_bytes));
                 mapped_.close();
+                clear_views();
                 return false;
             }
         }
@@ -675,6 +707,14 @@ std::span<const uint16_t> emb_bf16_;
 
 std::vector<Rwkv7LayerState> states_;
 
+void clear_views() noexcept {
+    layers_.clear();
+    lm_head_w_ = {};
+    model_norm_w_ = {};
+    model_norm_b_ = {};
+    emb_bf16_ = {};
+}
+
 // Scratch tamponlari (sicak yolda sifir heap tahsisi)
 std::vector<float> x_, x_norm_, xr_, xw_, xk_, xv_, xa_, xg_;
 std::vector<float> r_, k_, v_, w_, a_, g_, o_, v_first_, kk_, k_prime_;
@@ -715,83 +755,101 @@ void allocate_scratch() {
     const uint32_t I = cfg_.intermediate_size;
     const uint32_t V = cfg_.vocab_size;
 
-    size_t q4_off = 0, f32_off = 0;
+    size_t q4_off = 0, f32_off = 0, emb_off = 0;
     auto take_q4 = [&](size_t weights_n) -> std::span<const Q4Block> {
+        if ((weights_n % 32) != 0) return {};
         const size_t blks = weights_n / 32;
-        if (q4_off + blks > total_q4) return {};
+        if (q4_off > total_q4 || static_cast<uint64_t>(blks) > total_q4 - q4_off) return {};
         auto sp = std::span<const Q4Block>(q4_ptr + q4_off, blks);
         q4_off += blks;
         return sp;
     };
     auto take_f32 = [&](size_t n) -> std::span<const float> {
-        if (f32_off + n > total_f32) return {};
+        if (f32_off > total_f32 || static_cast<uint64_t>(n) > total_f32 - f32_off) return {};
         auto sp = std::span<const float>(f32_ptr + f32_off, n);
         f32_off += n;
         return sp;
+    };
+    auto take_bf16 = [&](size_t n) -> std::span<const uint16_t> {
+        if (emb_off > total_emb || static_cast<uint64_t>(n) > total_emb - emb_off) return {};
+        auto sp = std::span<const uint16_t>(emb_ptr + emb_off, n);
+        emb_off += n;
+        return sp;
+    };
+    auto bind_q4 = [&](std::span<const Q4Block>& dst, size_t weights_n) -> bool {
+        dst = take_q4(weights_n);
+        return dst.size() == weights_n / 32;
+    };
+    auto bind_f32 = [&](std::span<const float>& dst, size_t n) -> bool {
+        dst = take_f32(n);
+        return dst.size() == n;
     };
 
     layers_.resize(cfg_.num_layers);
     for (uint32_t l = 0; l < cfg_.num_layers; ++l) {
         auto& lv = layers_[l];
-        lv.r_proj_w  = take_q4(static_cast<size_t>(H) * H);
-        lv.k_proj_w  = take_q4(static_cast<size_t>(H) * H);
-        lv.v_proj_w  = take_q4(static_cast<size_t>(H) * H);
-        lv.o_proj_w  = take_q4(static_cast<size_t>(H) * H);
-        lv.ffn_key_w = take_q4(static_cast<size_t>(I) * H);
-        lv.ffn_val_w = take_q4(static_cast<size_t>(H) * I);
+        if (!bind_q4(lv.r_proj_w,  static_cast<size_t>(H) * H) ||
+            !bind_q4(lv.k_proj_w,  static_cast<size_t>(H) * H) ||
+            !bind_q4(lv.v_proj_w,  static_cast<size_t>(H) * H) ||
+            !bind_q4(lv.o_proj_w,  static_cast<size_t>(H) * H) ||
+            !bind_q4(lv.ffn_key_w, static_cast<size_t>(I) * H) ||
+            !bind_q4(lv.ffn_val_w, static_cast<size_t>(H) * I)) {
+            return false;
+        }
     }
-    lm_head_w_ = take_q4(static_cast<size_t>(V) * H);
+    if (!bind_q4(lm_head_w_, static_cast<size_t>(V) * H)) return false;
 
-    model_norm_w_ = take_f32(H);
-    model_norm_b_ = take_f32(H);
+    if (!bind_f32(model_norm_w_, H) || !bind_f32(model_norm_b_, H)) return false;
     for (uint32_t l = 0; l < cfg_.num_layers; ++l) {
         auto& lv = layers_[l];
         if (l == 0) {
-            lv.pre_norm_w = take_f32(H);
-            lv.pre_norm_b = take_f32(H);
+            if (!bind_f32(lv.pre_norm_w, H) || !bind_f32(lv.pre_norm_b, H)) return false;
         }
-        lv.attn_norm_w = take_f32(H);
-        lv.attn_norm_b = take_f32(H);
-        lv.ffn_norm_w  = take_f32(H);
-        lv.ffn_norm_b  = take_f32(H);
-        lv.g_norm_w    = take_f32(H);
-        lv.g_norm_b    = take_f32(H);
+        if (!bind_f32(lv.attn_norm_w, H) || !bind_f32(lv.attn_norm_b, H) ||
+            !bind_f32(lv.ffn_norm_w, H) || !bind_f32(lv.ffn_norm_b, H) ||
+            !bind_f32(lv.g_norm_w, H) || !bind_f32(lv.g_norm_b, H)) {
+            return false;
+        }
 
-        lv.x_r = take_f32(H);
-        lv.x_w = take_f32(H);
-        lv.x_k = take_f32(H);
-        lv.x_v = take_f32(H);
-        lv.x_a = take_f32(H);
-        lv.x_g = take_f32(H);
-        lv.ffn_x_k = take_f32(H);
+        if (!bind_f32(lv.x_r, H) || !bind_f32(lv.x_w, H) || !bind_f32(lv.x_k, H) ||
+            !bind_f32(lv.x_v, H) || !bind_f32(lv.x_a, H) || !bind_f32(lv.x_g, H) ||
+            !bind_f32(lv.ffn_x_k, H)) {
+            return false;
+        }
 
-        lv.k_k = take_f32(H);
-        lv.k_a = take_f32(H);
-        lv.r_k = take_f32(H);
+        if (!bind_f32(lv.k_k, H) || !bind_f32(lv.k_a, H) || !bind_f32(lv.r_k, H)) return false;
 
-        lv.w_lora0   = take_f32(static_cast<size_t>(cfg_.w_lora_dim) * H);
-        lv.w_lora2   = take_f32(static_cast<size_t>(H) * cfg_.w_lora_dim);
-        lv.w_lora2_b = take_f32(H);
+        if (!bind_f32(lv.w_lora0, static_cast<size_t>(cfg_.w_lora_dim) * H) ||
+            !bind_f32(lv.w_lora2, static_cast<size_t>(H) * cfg_.w_lora_dim) ||
+            !bind_f32(lv.w_lora2_b, H)) {
+            return false;
+        }
 
-        lv.a_lora0   = take_f32(static_cast<size_t>(cfg_.a_lora_dim) * H);
-        lv.a_lora2   = take_f32(static_cast<size_t>(H) * cfg_.a_lora_dim);
-        lv.a_lora2_b = take_f32(H);
+        if (!bind_f32(lv.a_lora0, static_cast<size_t>(cfg_.a_lora_dim) * H) ||
+            !bind_f32(lv.a_lora2, static_cast<size_t>(H) * cfg_.a_lora_dim) ||
+            !bind_f32(lv.a_lora2_b, H)) {
+            return false;
+        }
 
-        lv.g_lora0   = take_f32(static_cast<size_t>(cfg_.g_lora_dim) * H);
-        lv.g_lora2   = take_f32(static_cast<size_t>(H) * cfg_.g_lora_dim);
+        if (!bind_f32(lv.g_lora0, static_cast<size_t>(cfg_.g_lora_dim) * H) ||
+            !bind_f32(lv.g_lora2, static_cast<size_t>(H) * cfg_.g_lora_dim)) {
+            return false;
+        }
 
         if (l >= 1) {
-            lv.v_lora0   = take_f32(static_cast<size_t>(cfg_.v_lora_dim) * H);
-            lv.v_lora2   = take_f32(static_cast<size_t>(H) * cfg_.v_lora_dim);
-            lv.v_lora2_b = take_f32(H);
+            if (!bind_f32(lv.v_lora0, static_cast<size_t>(cfg_.v_lora_dim) * H) ||
+                !bind_f32(lv.v_lora2, static_cast<size_t>(H) * cfg_.v_lora_dim) ||
+                !bind_f32(lv.v_lora2_b, H)) {
+                return false;
+            }
         }
     }
 
     if (q4_off != total_q4 || f32_off != total_f32 || total_emb != static_cast<uint64_t>(V) * H) {
         return false;
     }
-    emb_bf16_ = std::span<const uint16_t>(emb_ptr, total_emb);
-    return true;
+    emb_bf16_ = take_bf16(static_cast<size_t>(V) * H);
+    return emb_bf16_.size() == static_cast<size_t>(V) * H;
 }
 
 static float sigmoid_f32(float x) noexcept {
@@ -863,7 +921,7 @@ void q4_gemv_parallel(const Q4Block* W, const float* x, float* y, uint32_t rows,
         hwy_q4_gemv_range(W, x, y, 0, rows, cols);
         return;
     }
-    const uint32_t nw = std::max(1u, rt_->work_runtime().get_stats().active_workers);
+    const uint32_t nw = std::min(std::max(1u, rt_->work_runtime().get_stats().active_workers), 64u);
     if (rows < 1024 || nw <= 1) {
         hwy_q4_gemv_range(W, x, y, 0, rows, cols);
         return;
@@ -1000,15 +1058,18 @@ void forward_layer(uint32_t l) {
             for (uint32_t i = 0; i < D; ++i) {
                 float* row = Sh + static_cast<size_t>(i) * D;
                 auto vsa = hw::Zero(df);
-                for (uint32_t j = 0; j < D; j += static_cast<uint32_t>(N)) {
+                uint32_t j = 0;
+                for (; j + N <= D; j += static_cast<uint32_t>(N)) {
                     vsa = hw::MulAdd(hw::LoadU(df, row + j), hw::LoadU(df, kkh + j), vsa);
                 }
-                const float sa_i = hw::ReduceSum(df, vsa);
+                float sa_i = hw::ReduceSum(df, vsa);
+                for (; j < D; ++j) sa_i += row[j] * kkh[j];
                 const auto v_sa = hw::Set(df, sa_i);
                 const auto v_vi = hw::Set(df, vh[i]);
 
                 auto vy = hw::Zero(df);
-                for (uint32_t j = 0; j < D; j += static_cast<uint32_t>(N)) {
+                j = 0;
+                for (; j + N <= D; j += static_cast<uint32_t>(N)) {
                     const auto s_old = hw::LoadU(df, row + j);
                     const auto dec   = hw::LoadU(df, decay_j + j);
                     const auto ab    = hw::LoadU(df, ab_j + j);
@@ -1019,7 +1080,13 @@ void forward_layer(uint32_t l) {
                     hw::StoreU(s_new, df, row + j);
                     vy = hw::MulAdd(s_new, vr, vy);
                 }
-                oh[i] = hw::ReduceSum(df, vy);
+                float y_i = hw::ReduceSum(df, vy);
+                for (; j < D; ++j) {
+                    const float s_new = row[j] * decay_j[j] - sa_i * ab_j[j] + vh[i] * kp_j[j];
+                    row[j] = s_new;
+                    y_i += s_new * rh[j];
+                }
+                oh[i] = y_i;
             }
         }
 

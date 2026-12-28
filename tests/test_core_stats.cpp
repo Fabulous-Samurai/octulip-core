@@ -85,13 +85,13 @@ TEST(CoreStatsTest, TelemetryAndWorkStealing) {
                 sink *= 1.0001f;
             }
             (void)sink;
-            counter->fetch_add(1, std::memory_order_relaxed);
+            counter->fetch_add(1, std::memory_order_release);
         }, &tasks_done, 0);
     }
 
     // Görevlerin bitmesini bekle (30 sn pay — agir gorevler icin)
     auto start = std::chrono::steady_clock::now();
-    while (tasks_done.load() < 1000) {
+    while (tasks_done.load(std::memory_order_acquire) < 1000) {
         std::this_thread::yield();
         auto now = std::chrono::steady_clock::now();
         if (std::chrono::duration<double>(now - start).count() > 30.0) {

@@ -2,9 +2,16 @@
 
 #include "secure_cache_cell.hpp"
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <span>
+
+#if defined(__clang__)
+    #define OCTULIP_UNROLL _Pragma("unroll")
+#else
+    #define OCTULIP_UNROLL
+#endif
 
 // Donanım Kripto Başlıkları
 #if defined(__x86_64__) || defined(_M_X64)
@@ -32,6 +39,102 @@ namespace octulip::security {
 //   Bu bilinçli bir tasarım tercihidir: WCET determinizmi + hız öncelikli.
 // ============================================================================
 class HardenedCodec {
+    [[nodiscard]] static inline uint64_t fallback_tag(
+        const uint8_t* cipher_48b,
+        uint32_t sequence_id,
+        uint16_t pool_meta,
+        uint16_t flags,
+        uint64_t round_key_low,
+        uint64_t round_key_high) noexcept
+    {
+        uint64_t h = 0xcbf29ce484222325ULL ^ round_key_low;
+        const auto mix = [&h](uint64_t v) noexcept {
+            h ^= v;
+            h *= 0x100000001b3ULL;
+            h ^= h >> 33;
+            h *= 0xff51afd7ed558ccdULL;
+            h ^= h >> 29;
+        };
+        mix(static_cast<uint64_t>(sequence_id));
+        mix((static_cast<uint64_t>(pool_meta) << 16) | static_cast<uint64_t>(flags));
+        mix(round_key_high);
+        for (size_t i = 0; i < 48; ++i) {
+            mix(static_cast<uint64_t>(cipher_48b[i]) | (static_cast<uint64_t>(i) << 8));
+        }
+        return h;
+    }
+
+    [[nodiscard]] static inline uint64_t fallback_keystream_u64(
+        uint64_t round_key_low,
+        uint64_t round_key_high,
+        uint32_t sequence_id,
+        uint16_t pool_meta,
+        uint32_t dynamic_salt,
+        uint64_t word_idx) noexcept
+    {
+        uint64_t z = round_key_low ^ (round_key_high + (word_idx + 1ULL) * 0x9E3779B97F4A7C15ULL);
+        z ^= (static_cast<uint64_t>(sequence_id) << 32) | static_cast<uint64_t>(dynamic_salt);
+        z ^= (static_cast<uint64_t>(pool_meta) << 16) ^ (word_idx * 0xBF58476D1CE4E5B9ULL);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+    }
+
+    static inline void store_tag(uint8_t* out8, uint64_t tag) noexcept {
+        for (size_t i = 0; i < 8; ++i) {
+            out8[i] = static_cast<uint8_t>(tag >> (i * 8));
+        }
+    }
+
+#if defined(OCTULIP_ARCH_X86) && defined(__AES__)
+    [[nodiscard]] static inline __m128i x86_tag(
+        __m128i c0,
+        __m128i c1,
+        __m128i c2,
+        uint32_t sequence_id,
+        uint16_t pool_meta,
+        uint16_t flags,
+        __m128i rkey) noexcept
+    {
+        const uint32_t meta32 = (static_cast<uint32_t>(pool_meta) << 16) |
+                                static_cast<uint32_t>(flags);
+        const __m128i meta = _mm_set_epi32(0, 0, static_cast<int>(meta32),
+                                           static_cast<int>(sequence_id));
+        __m128i t = _mm_xor_si128(meta, rkey);
+        t = _mm_aesenc_si128(t, c0);
+        t = _mm_aesenc_si128(t, c1);
+        t = _mm_aesenc_si128(t, c2);
+        // Two finalizing rounds + 128->64 fold so every byte of c2 (incl. upper 64 bits) affects the 8B tag.
+        t = _mm_aesenc_si128(t, rkey);
+        t = _mm_aesenc_si128(t, meta);
+        return _mm_xor_si128(t, _mm_srli_si128(t, 8));
+    }
+#endif
+
+#if defined(OCTULIP_ARCH_ARM) && defined(__ARM_FEATURE_AES)
+    [[nodiscard]] static inline uint8x16_t arm_tag(
+        uint8x16_t c0,
+        uint8x16_t c1,
+        uint8x16_t c2,
+        uint32_t sequence_id,
+        uint16_t pool_meta,
+        uint16_t flags,
+        uint8x16_t rkey) noexcept
+    {
+        const uint32_t meta32 = (static_cast<uint32_t>(pool_meta) << 16) |
+                                static_cast<uint32_t>(flags);
+        const uint32x4_t meta = {sequence_id, meta32, 0, 0};
+        const uint8x16_t meta_b = vreinterpretq_u8_u32(meta);
+        uint8x16_t t = veorq_u8(meta_b, rkey);
+        t = vaeseq_u8(t, c0);
+        t = vaeseq_u8(t, c1);
+        t = vaeseq_u8(t, c2);
+        t = vaeseq_u8(t, rkey);
+        t = vaeseq_u8(t, meta_b);
+        return veorq_u8(t, vextq_u8(t, t, 8));
+    }
+#endif
+
 public:
     // Doğrusal Olmayan (MBA) Durum Difüzyonu
     [[nodiscard]] static inline uint32_t mba_diffuse(uint32_t x, uint32_t seed) noexcept {
@@ -66,61 +169,72 @@ public:
     {
         dst_cell.header.sequence_id = sequence_id;
         dst_cell.header.pool_meta   = pool_meta;
-        dst_cell.header.flags       = 0x01;
+        dst_cell.header.flags      |= 0x01u;
 
         const uint32_t dynamic_salt = mba_diffuse(sequence_id, static_cast<uint32_t>(pool_meta));
 
-#if defined(OCTULIP_ARCH_X86)
+#if defined(OCTULIP_ARCH_X86) && defined(__AES__)
         const __m128i mask = _mm_set1_epi32(static_cast<int>(dynamic_salt));
         const __m128i rkey = _mm_set_epi64x(round_key_high, round_key_low);
+        const __m128i rkey2 = _mm_xor_si128(rkey, mask);
 
-        const auto* in_vec = reinterpret_cast<const __m128i*>(src_48b);
-        auto* out_vec = reinterpret_cast<__m128i*>(dst_cell.payload.raw.data());
-
-        // AES-NI tek-round keystream (maskeleme; bkz. denetim notu)
-        __m128i counter = _mm_set_epi32(0, 0, 0, static_cast<int>(sequence_id));
-        __m128i keystream = _mm_aesenc_si128(counter, rkey);
-        keystream = _mm_xor_si128(keystream, mask);
-
-        #pragma unroll
+        __m128i blocks[3];
+        OCTULIP_UNROLL
         for (int i = 0; i < 3; ++i) {
-            __m128i blk = _mm_loadu_si128(in_vec + i);
-            blk = _mm_xor_si128(blk, keystream);
-            _mm_storeu_si128(out_vec + i, blk);
+            const __m128i ctr = _mm_set_epi32(static_cast<int>(pool_meta), i,
+                                              static_cast<int>(dynamic_salt),
+                                              static_cast<int>(sequence_id));
+            const __m128i ks = _mm_aesenc_si128(_mm_aesenc_si128(ctr, rkey), rkey2);
+            __m128i blk = _mm_loadu_si128(
+                reinterpret_cast<const __m128i*>(src_48b + (i * 16)));
+            blk = _mm_xor_si128(blk, ks);
+            blocks[i] = blk;
+            _mm_storeu_si128(
+                reinterpret_cast<__m128i*>(dst_cell.payload.raw.data() + (i * 16)), blk);
         }
 
-        // 8-Bayt Doğrulama Etiketi (Auth Tag)
-        __m128i tag_vec = _mm_aesenc_si128(out_vec[2], rkey);
-        _mm_storel_epi64(reinterpret_cast<__m128i*>(dst_cell.header.auth_tag.data()), tag_vec);
+        const __m128i tag_vec = x86_tag(blocks[0], blocks[1], blocks[2], sequence_id,
+                                        pool_meta, dst_cell.header.flags, rkey);
+        alignas(16) uint8_t tag_buf[16]{};
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(tag_buf), tag_vec);
+        std::memcpy(dst_cell.header.auth_tag.data(), tag_buf, 8);
 
 #elif defined(OCTULIP_ARCH_ARM) && defined(__ARM_FEATURE_AES)
         const uint8x16_t rkey = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(round_key_low), vcreate_u64(round_key_high)));
-
-        const uint32x4_t counter = {sequence_id, 0, 0, 0};
-        uint8x16_t keystream = vaeseq_u8(vreinterpretq_u8_u32(counter), rkey);
-        keystream = veorq_u8(keystream, vreinterpretq_u8_u32(vdupq_n_u32(dynamic_salt)));
+        const uint8x16_t rkey2 = veorq_u8(rkey, vreinterpretq_u8_u32(vdupq_n_u32(dynamic_salt)));
 
         const uint8_t* in_ptr = src_48b;
         uint8_t* out_ptr = dst_cell.payload.raw.data();
 
-        uint8x16_t last_blk;
-
+        uint8x16_t blocks[3];
         for (int i = 0; i < 3; ++i) {
+            const uint32x4_t ctr = {sequence_id, dynamic_salt, static_cast<uint32_t>(i), static_cast<uint32_t>(pool_meta)};
+            const uint8x16_t ks = vaeseq_u8(vaeseq_u8(vreinterpretq_u8_u32(ctr), rkey), rkey2);
             uint8x16_t blk = vld1q_u8(in_ptr + (i * 16));
-            blk = veorq_u8(blk, keystream);
+            blk = veorq_u8(blk, ks);
+            blocks[i] = blk;
             vst1q_u8(out_ptr + (i * 16), blk);
-            last_blk = blk;
         }
 
-        uint8x16_t tag_vec = vaeseq_u8(last_blk, rkey);
-        vst1_u8(dst_cell.header.auth_tag.data(), vget_low_u8(tag_vec));
+        const uint8x16_t tag_vec = arm_tag(blocks[0], blocks[1], blocks[2], sequence_id,
+                                           pool_meta, dst_cell.header.flags, rkey);
+        alignas(16) uint8_t tag_buf[16]{};
+        vst1q_u8(tag_buf, tag_vec);
+        std::memcpy(dst_cell.header.auth_tag.data(), tag_buf, 8);
 #else
-        // Fallback: Standart branchless bitwise dönüşüm
-
-        for (size_t i = 0; i < 48; ++i) {
-            dst_cell.payload.raw[i] = src_48b[i] ^ static_cast<uint8_t>(dynamic_salt >> (i % 4 * 8));
+        for (size_t w = 0; w < 6; ++w) {
+            const uint64_t ks = fallback_keystream_u64(round_key_low, round_key_high,
+                                                       sequence_id, pool_meta,
+                                                       dynamic_salt, w);
+            uint64_t plain_word = 0;
+            std::memcpy(&plain_word, src_48b + (w * 8), 8);
+            const uint64_t cipher_word = plain_word ^ ks;
+            std::memcpy(dst_cell.payload.raw.data() + (w * 8), &cipher_word, 8);
         }
-        std::memset(dst_cell.header.auth_tag.data(), 0xAA, 8);
+        const uint64_t tag = fallback_tag(dst_cell.payload.raw.data(), sequence_id,
+                                          pool_meta, dst_cell.header.flags,
+                                          round_key_low, round_key_high);
+        store_tag(dst_cell.header.auth_tag.data(), tag);
 #endif
     }
 
@@ -133,70 +247,89 @@ public:
     {
         const uint32_t dynamic_salt = mba_diffuse(src_cell.header.sequence_id, static_cast<uint32_t>(src_cell.header.pool_meta));
 
-#if defined(OCTULIP_ARCH_X86)
+#if defined(OCTULIP_ARCH_X86) && defined(__AES__)
         const __m128i rkey = _mm_set_epi64x(round_key_high, round_key_low);
-        const auto* in_vec = reinterpret_cast<const __m128i*>(src_cell.payload.raw.data());
 
-        // 1. Tag Doğrulaması (Sabit Zamanlı)
-        __m128i expected_tag = _mm_aesenc_si128(in_vec[2], rkey);
-        alignas(16) std::array<uint8_t, 16> tag_buf{};
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(tag_buf.data()), expected_tag);
+        __m128i blocks[3];
+        OCTULIP_UNROLL
+        for (int i = 0; i < 3; ++i) {
+            blocks[i] = _mm_loadu_si128(
+                reinterpret_cast<const __m128i*>(src_cell.payload.raw.data() + (i * 16)));
+        }
 
-        if (!constant_time_memcmp(std::span<const uint8_t>(tag_buf.data(), 8), src_cell.header.auth_tag)) {
+        const __m128i expected_tag = x86_tag(blocks[0], blocks[1], blocks[2],
+                                             src_cell.header.sequence_id,
+                                             src_cell.header.pool_meta,
+                                             src_cell.header.flags, rkey);
+        alignas(16) uint8_t tag_buf[16]{};
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(tag_buf), expected_tag);
+
+        if (!constant_time_memcmp(std::span<const uint8_t>(tag_buf, 8), src_cell.header.auth_tag)) {
             return false;
         }
 
-        // 2. Veri Çözme (Aynı Keystream ile XOR)
         const __m128i mask = _mm_set1_epi32(static_cast<int>(dynamic_salt));
-        auto* out_vec = reinterpret_cast<__m128i*>(dst_48b);
+        const __m128i rkey2 = _mm_xor_si128(rkey, mask);
 
-        __m128i counter = _mm_set_epi32(0, 0, 0, static_cast<int>(src_cell.header.sequence_id));
-        __m128i keystream = _mm_aesenc_si128(counter, rkey);
-        keystream = _mm_xor_si128(keystream, mask);
-
-        #pragma unroll
+        OCTULIP_UNROLL
         for (int i = 0; i < 3; ++i) {
-            __m128i blk = _mm_loadu_si128(in_vec + i);
-            blk = _mm_xor_si128(blk, keystream);
-            _mm_storeu_si128(out_vec + i, blk);
+            const __m128i ctr = _mm_set_epi32(static_cast<int>(src_cell.header.pool_meta), i,
+                                              static_cast<int>(dynamic_salt),
+                                              static_cast<int>(src_cell.header.sequence_id));
+            const __m128i ks = _mm_aesenc_si128(_mm_aesenc_si128(ctr, rkey), rkey2);
+            const __m128i blk = _mm_xor_si128(blocks[i], ks);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst_48b + (i * 16)), blk);
         }
         return true;
 #elif defined(OCTULIP_ARCH_ARM) && defined(__ARM_FEATURE_AES)
         const uint8x16_t rkey = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(round_key_low), vcreate_u64(round_key_high)));
-        const auto* in_ptr = src_cell.payload.raw.data();
+        const uint8x16_t rkey2 = veorq_u8(rkey, vreinterpretq_u8_u32(vdupq_n_u32(dynamic_salt)));
+        const uint8_t* in_ptr = src_cell.payload.raw.data();
 
-        uint8x16_t last_blk = vld1q_u8(in_ptr + 32);
-        uint8x16_t expected_tag = vaeseq_u8(last_blk, rkey);
-        std::array<uint8_t, 16> tag_buf{};
-        vst1q_u8(tag_buf.data(), expected_tag);
+        uint8x16_t blocks[3];
+        for (int i = 0; i < 3; ++i) {
+            blocks[i] = vld1q_u8(in_ptr + (i * 16));
+        }
+        const uint8x16_t expected_tag = arm_tag(blocks[0], blocks[1], blocks[2],
+                                                src_cell.header.sequence_id,
+                                                src_cell.header.pool_meta,
+                                                src_cell.header.flags, rkey);
+        alignas(16) uint8_t tag_buf[16]{};
+        vst1q_u8(tag_buf, expected_tag);
 
-        if (!constant_time_memcmp(std::span<const uint8_t>(tag_buf.data(), 8), src_cell.header.auth_tag)) {
+        if (!constant_time_memcmp(std::span<const uint8_t>(tag_buf, 8), src_cell.header.auth_tag)) {
             return false;
         }
 
-        const uint32x4_t counter = {src_cell.header.sequence_id, 0, 0, 0};
-        uint8x16_t keystream = vaeseq_u8(vreinterpretq_u8_u32(counter), rkey);
-        keystream = veorq_u8(keystream, vreinterpretq_u8_u32(vdupq_n_u32(dynamic_salt)));
-
         uint8_t* out_ptr = dst_48b;
-        #pragma unroll
+        OCTULIP_UNROLL
         for (int i = 0; i < 3; ++i) {
-            uint8x16_t blk = vld1q_u8(in_ptr + (i * 16));
-            blk = veorq_u8(blk, keystream);
+            const uint32x4_t ctr = {src_cell.header.sequence_id, dynamic_salt, static_cast<uint32_t>(i), static_cast<uint32_t>(src_cell.header.pool_meta)};
+            const uint8x16_t ks = vaeseq_u8(vaeseq_u8(vreinterpretq_u8_u32(ctr), rkey), rkey2);
+            const uint8x16_t blk = veorq_u8(blocks[i], ks);
             vst1q_u8(out_ptr + (i * 16), blk);
         }
         return true;
 #else
-        // v1.8.0 FIX: fallback path'te de tag doğrulanıyor (encode 0xAA yazar;
-        // eski kod doğrulamayı atlıyordu — encode/decode tutarsızlığıydı).
+        const uint64_t expected_tag = fallback_tag(src_cell.payload.raw.data(),
+                                                   src_cell.header.sequence_id,
+                                                   src_cell.header.pool_meta,
+                                                   src_cell.header.flags,
+                                                   round_key_low, round_key_high);
         alignas(8) std::array<uint8_t, 8> expect{};
-        std::memset(expect.data(), 0xAA, 8);
+        store_tag(expect.data(), expected_tag);
         if (!constant_time_memcmp(expect, src_cell.header.auth_tag)) {
             return false;
         }
-        #pragma unroll
-        for (size_t i = 0; i < 48; ++i) {
-            dst_48b[i] = src_cell.payload.raw[i] ^ static_cast<uint8_t>(dynamic_salt >> (i % 4 * 8));
+        for (size_t w = 0; w < 6; ++w) {
+            const uint64_t ks = fallback_keystream_u64(round_key_low, round_key_high,
+                                                       src_cell.header.sequence_id,
+                                                       src_cell.header.pool_meta,
+                                                       dynamic_salt, w);
+            uint64_t cipher_word = 0;
+            std::memcpy(&cipher_word, src_cell.payload.raw.data() + (w * 8), 8);
+            const uint64_t plain_word = cipher_word ^ ks;
+            std::memcpy(dst_48b + (w * 8), &plain_word, 8);
         }
         return true;
 #endif

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <atomic>
@@ -42,9 +43,15 @@ struct alignas(64) ThreadBuffer {
     std::array<ProfileEvent, MAX_EVENTS_PER_THREAD> events;
 
     void add_event(const char* n, const char* c, int64_t s, int64_t e) noexcept {
-        uint32_t idx = event_count.fetch_add(1, std::memory_order_relaxed);
-        if (idx < MAX_EVENTS_PER_THREAD) {
-            events[idx] = {n, c, s, e, thread_id};
+        uint32_t idx = event_count.load(std::memory_order_relaxed);
+        for (;;) {
+            if (idx >= static_cast<uint32_t>(MAX_EVENTS_PER_THREAD)) return;
+            if (event_count.compare_exchange_weak(idx, idx + 1u,
+                                                  std::memory_order_relaxed,
+                                                  std::memory_order_relaxed)) {
+                events[idx] = {n, c, s, e, thread_id};
+                return;
+            }
         }
     }
 };
@@ -80,21 +87,30 @@ public:
             return *current_thread_buffer_;
         }
 
-        if (uint32_t idx = get().thread_index_.fetch_add(1, std::memory_order_relaxed); idx < MAX_THREADS) {
-            auto buf = std::make_unique<ThreadBuffer>();
-            buf->thread_id = idx;
-            const auto res = std::format_to_n(buf->name.data(), buf->name.size() - 1, "{}", name ? name : "");
-            *res.out = '\0';
-            ThreadBuffer* raw = buf.get();
-            get().thread_buffers_[idx] = std::move(buf);
-            current_thread_buffer_ = raw;
-            return *raw;
+        Profiler& profiler = get();
+        uint32_t idx = profiler.thread_index_.load(std::memory_order_relaxed);
+        for (;;) {
+            if (idx >= MAX_THREADS) {
+                // Fallback
+                thread_local ThreadBuffer dummy_buf;
+                current_thread_buffer_ = &dummy_buf;
+                return dummy_buf;
+            }
+            if (profiler.thread_index_.compare_exchange_weak(
+                    idx, idx + 1u, std::memory_order_relaxed,
+                    std::memory_order_relaxed)) {
+                break;
+            }
         }
 
-        // Fallback
-        thread_local ThreadBuffer dummy_buf;
-        current_thread_buffer_ = &dummy_buf;
-        return dummy_buf;
+        auto buf = std::make_unique<ThreadBuffer>();
+        buf->thread_id = idx;
+        const auto res = std::format_to_n(buf->name.data(), buf->name.size() - 1, "{}", name ? name : "");
+        *res.out = '\0';
+        ThreadBuffer* raw = buf.get();
+        profiler.thread_buffers_[idx] = std::move(buf);
+        current_thread_buffer_ = raw;
+        return *raw;
     }
 
     void begin_profile(const char* filepath = "octulip_trace.json") {
@@ -112,18 +128,22 @@ public:
         output << "[";
         bool first_event = true;
 
-        for (uint32_t i = 0; i < thread_index_.load(std::memory_order_relaxed); ++i) {
+        const uint32_t threads = std::min<uint32_t>(
+            thread_index_.load(std::memory_order_relaxed), MAX_THREADS);
+        for (uint32_t i = 0; i < threads; ++i) {
             ThreadBuffer* buf = thread_buffers_[i].get();
             if (!buf) continue;
 
-            uint32_t count = buf->event_count.load(std::memory_order_relaxed);
+            const uint32_t count = std::min<uint32_t>(
+                buf->event_count.load(std::memory_order_relaxed),
+                static_cast<uint32_t>(MAX_EVENTS_PER_THREAD));
             for (uint32_t j = 0; j < count; ++j) {
                 const auto& evt = buf->events[j];
                 if (!first_event) output << ",";
                 first_event = false;
 
-                output << R"({"name":")" << evt.name << R"(",)"
-                       << R"("cat":")" << evt.category << R"(",)"
+                output << R"({"name":")" << (evt.name ? evt.name : "") << R"(",)"
+                       << R"("cat":")" << (evt.category ? evt.category : "") << R"(",)"
                        << R"("ph":"X",)"
                        << "\"ts\":" << (evt.start_us - start_time_) << ","
                        << "\"dur\":" << (evt.end_us - evt.start_us) << ","

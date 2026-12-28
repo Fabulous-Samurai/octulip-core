@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../include/config.hpp"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -16,8 +17,8 @@ namespace octulip::backend {
 
 class PinnedMemoryArena;
 
-// Global acil durum gostergesi (std::atomic yok, yalnizca sinyal bariyeri)
-inline PinnedMemoryArena* volatile g_emergency_arena{nullptr};
+// Global acil durum gostergesi
+inline std::atomic<PinnedMemoryArena*> g_emergency_arena{nullptr};
 
 class PinnedMemoryArena {
     private:
@@ -67,7 +68,7 @@ class PinnedMemoryArena {
         other.allocated_bytes_ = 0;
         other.is_locked_ = false;
         other.last_lock_error_ = 0;
-        g_emergency_arena = this;
+        g_emergency_arena.store(this, std::memory_order_release);
         core::memory_signal_fence();
     }
 
@@ -82,14 +83,14 @@ class PinnedMemoryArena {
             other.allocated_bytes_ = 0;
             other.is_locked_ = false;
             other.last_lock_error_ = 0;
-            g_emergency_arena = this;
+            g_emergency_arena.store(this, std::memory_order_release);
             core::memory_signal_fence();
         }
         return *this;
     }
 
     void emergency_release() noexcept {
-        g_emergency_arena = nullptr;
+        g_emergency_arena.store(nullptr, std::memory_order_release);
         core::memory_signal_fence();
         zero_and_evict_fast();
     }
@@ -133,7 +134,7 @@ class PinnedMemoryArena {
         std::memset(raw_ptr_, 0, allocated_bytes_);
 
         core::memory_signal_fence();
-        g_emergency_arena = this;
+        g_emergency_arena.store(this, std::memory_order_release);
         return true;
     }
 
@@ -145,11 +146,21 @@ class PinnedMemoryArena {
     [[nodiscard]] uint32_t last_lock_error() const noexcept { return last_lock_error_; }
 };
 
-#if !defined(_WIN32)
-inline void posix_crash_handler(int sig) {
-    if (auto* arena = g_emergency_arena) {
+inline std::atomic_flag g_crash_handler_reentered = ATOMIC_FLAG_INIT;
+
+inline void emergency_release_from_crash() noexcept {
+    if (g_crash_handler_reentered.test_and_set(std::memory_order_acquire)) {
+        return;
+    }
+    if (auto* arena = g_emergency_arena.exchange(nullptr, std::memory_order_acq_rel)) {
         arena->emergency_release();
     }
+    g_crash_handler_reentered.clear(std::memory_order_release);
+}
+
+#if !defined(_WIN32)
+inline void posix_crash_handler(int sig) {
+    emergency_release_from_crash();
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -160,9 +171,7 @@ inline void install_crash_protection() noexcept {
     ::AddVectoredExceptionHandler(1, [](PEXCEPTION_POINTERS ep) -> LONG {
         if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ||
             ep->ExceptionRecord->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION) {
-            if (auto* arena = g_emergency_arena) {
-                arena->emergency_release();
-            }
+            emergency_release_from_crash();
         }
         return EXCEPTION_CONTINUE_SEARCH;
     });

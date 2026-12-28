@@ -18,7 +18,12 @@
 #if defined(_WIN32)
   #include "win_compat.h"   // windows.h + SDK/intrinsic uyum katmani
 #elif defined(__linux__)
+  #include <cstdlib>
+  #include <fstream>
+  #include <map>
   #include <sched.h>
+  #include <sstream>
+  #include <string>
 #endif
 
 namespace octulip::core {
@@ -70,17 +75,31 @@ inline CpuTopology detect_cpu_topology() {
         reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data());
     const uint8_t* end = buf.data() + len;
     while (reinterpret_cast<const uint8_t*>(entry) < end) {
-        if (entry->Relationship == RelationProcessorCore) {
-            const uint64_t mask = entry->Processor.GroupMask[0].Mask;
-            if (mask) {
-                cores.push_back({first_set_bit(mask), entry->Processor.EfficiencyClass});
-                const uint32_t bits = count_set_bits(mask);
-                logical_total += bits;
-                t.smt_present = t.smt_present || (bits > 1);
-            }
+        const auto* entry_bytes = reinterpret_cast<const uint8_t*>(entry);
+        const size_t remaining = static_cast<size_t>(end - entry_bytes);
+        if (remaining < sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) ||
+            entry->Size == 0 ||
+            static_cast<size_t>(entry->Size) > remaining) {
+            break;
         }
-        entry = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
-            reinterpret_cast<const uint8_t*>(entry) + entry->Size);
+        const auto* next_entry = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
+            entry_bytes + entry->Size);
+        if (entry->Relationship != RelationProcessorCore) {
+            entry = next_entry;
+            continue;
+        }
+        const WORD group_count = entry->Processor.GroupCount;
+        for (WORD g = 0; g < group_count; ++g) {
+            const uint64_t mask = entry->Processor.GroupMask[g].Mask;
+            if (!mask) continue;
+            const uint32_t logical =
+                static_cast<uint32_t>(g) * 64u + first_set_bit(mask);
+            cores.push_back({logical, entry->Processor.EfficiencyClass});
+            const uint32_t bits = count_set_bits(mask);
+            logical_total += bits;
+            t.smt_present = t.smt_present || (bits > 1);
+        }
+        entry = next_entry;
     }
 
     t.num_physical = static_cast<uint32_t>(cores.size());
@@ -102,12 +121,108 @@ inline CpuTopology detect_cpu_topology() {
     }
 
 #elif defined(__linux__)
+    auto read_uint_file = [](const std::string& path, uint64_t& out) -> bool {
+        std::ifstream f(path);
+        if (!f) return false;
+        return static_cast<bool>(f >> out);
+    };
+    auto read_first_sibling_group = [](uint32_t cpu, uint32_t& rep, bool& has_smt) -> bool {
+        std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(cpu) +
+                        "/topology/thread_siblings_list");
+        if (!f) return false;
+        std::string line;
+        if (!std::getline(f, line) || line.empty()) return false;
+        // Parse lowest sibling id and whether >1 sibling exists (handles "0,4" and "0-3").
+        uint32_t first_id = cpu;
+        bool parsed_first = false;
+        uint32_t count = 0;
+        std::size_t pos = 0;
+        while (pos < line.size()) {
+            while (pos < line.size() && (line[pos] == ' ' || line[pos] == ',')) ++pos;
+            if (pos >= line.size()) break;
+            char* endp = nullptr;
+            unsigned long a = std::strtoul(line.c_str() + pos, &endp, 10);
+            if (endp == line.c_str() + pos) break;
+            pos = static_cast<std::size_t>(endp - line.c_str());
+            unsigned long b = a;
+            if (pos < line.size() && line[pos] == '-') {
+                ++pos;
+                b = std::strtoul(line.c_str() + pos, &endp, 10);
+                pos = static_cast<std::size_t>(endp - line.c_str());
+            }
+            if (!parsed_first) {
+                first_id = static_cast<uint32_t>(a);
+                parsed_first = true;
+            }
+            if (b >= a) count += static_cast<uint32_t>(b - a + 1);
+        }
+        if (!parsed_first) return false;
+        rep = first_id;
+        has_smt = (count > 1);
+        return true;
+    };
+
     if (cpu_set_t set; sched_getaffinity(0, sizeof(set), &set) == 0) {
-        for (uint32_t i = 0; i < CPU_SETSIZE; ++i)
-            if (CPU_ISSET(static_cast<int>(i), &set))
-                t.worker_order.push_back(i);
-        t.num_logical  = static_cast<uint32_t>(t.worker_order.size());
-        t.num_physical = t.num_logical; // SMT ayristirmasi: sonraki sprint
+        std::vector<uint32_t> allowed;
+        for (uint32_t i = 0; i < CPU_SETSIZE; ++i) {
+            if (CPU_ISSET(static_cast<int>(i), &set)) {
+                allowed.push_back(i);
+            }
+        }
+        t.num_logical = static_cast<uint32_t>(allowed.size());
+
+        struct CoreRep { uint32_t logical; uint64_t capacity; };
+        std::map<uint32_t, CoreRep> phys_map;
+        bool sysfs_ok = false;
+
+        for (uint32_t cpu : allowed) {
+            uint32_t rep = cpu;
+            bool has_smt = false;
+            if (read_first_sibling_group(cpu, rep, has_smt)) {
+                sysfs_ok = true;
+                t.smt_present = t.smt_present || has_smt;
+            }
+            if (phys_map.find(rep) == phys_map.end()) {
+                uint64_t cap = 0;
+                const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(cpu);
+                if (!read_uint_file(base + "/cpu_capacity", cap)) {
+                    read_uint_file(base + "/cpufreq/cpuinfo_max_freq", cap);
+                }
+                phys_map.emplace(rep, CoreRep{cpu, cap});
+            }
+        }
+
+        if (sysfs_ok && !phys_map.empty()) {
+            std::vector<CoreRep> cores;
+            cores.reserve(phys_map.size());
+            uint64_t min_cap = UINT64_MAX;
+            uint64_t max_cap = 0;
+            for (const auto& [_, cr] : phys_map) {
+                cores.push_back(cr);
+                if (cr.capacity > 0) {
+                    if (cr.capacity < min_cap) min_cap = cr.capacity;
+                    if (cr.capacity > max_cap) max_cap = cr.capacity;
+                }
+            }
+            if (min_cap != UINT64_MAX && max_cap > min_cap) {
+                t.hybrid = true;
+                std::stable_sort(cores.begin(), cores.end(),
+                                 [](const CoreRep& a, const CoreRep& b) {
+                                     return a.capacity < b.capacity;
+                                 });
+                for (const auto& cr : cores) {
+                    if (cr.capacity < max_cap) ++t.e_core_count;
+                }
+            }
+            t.num_physical = static_cast<uint32_t>(cores.size());
+            t.worker_order.reserve(cores.size());
+            for (const auto& cr : cores) {
+                t.worker_order.push_back(cr.logical);
+            }
+        } else {
+            t.worker_order = std::move(allowed);
+            t.num_physical = t.num_logical;
+        }
     }
 #endif
 

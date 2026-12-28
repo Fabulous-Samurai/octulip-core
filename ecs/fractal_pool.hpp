@@ -15,7 +15,7 @@ class alignas(64) FractalPool {
 private:
     alignas(64) std::vector<T> sphere_a_;
     alignas(64) std::vector<T> sphere_b_;
-    alignas(64) std::atomic<bool> is_a_readable_{true};
+    alignas(64) std::atomic<uint32_t> is_a_readable_{1};
 
 public:
     explicit FractalPool(size_t capacity) {
@@ -25,17 +25,17 @@ public:
 
     // Sistemlerin okuyacağı aktif (önceki frame) veri
     [[nodiscard]] const T* read_data() const noexcept {
-        return is_a_readable_.load(std::memory_order_acquire) ? sphere_a_.data() : sphere_b_.data();
+        return is_a_readable_.load(std::memory_order_acquire) != 0 ? sphere_a_.data() : sphere_b_.data();
     }
 
     // Sistemlerin yazacağı pasif (yeni frame) veri
     [[nodiscard]] T* write_data() noexcept {
-        return is_a_readable_.load(std::memory_order_acquire) ? sphere_b_.data() : sphere_a_.data();
+        return is_a_readable_.load(std::memory_order_acquire) != 0 ? sphere_b_.data() : sphere_a_.data();
     }
 
     // Frame sonu: Kütleri yer değiştir (Ping-Pong)
     void swap_spheres() noexcept {
-        is_a_readable_.store(!is_a_readable_.load(std::memory_order_relaxed), std::memory_order_release);
+        is_a_readable_.fetch_xor(1u, std::memory_order_acq_rel);
     }
 
     [[nodiscard]] size_t size() const noexcept {

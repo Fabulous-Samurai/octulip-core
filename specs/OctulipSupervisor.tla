@@ -110,10 +110,14 @@ PhaseValid ==
         /\ bank_owner[p][BankOf(harvest_epoch[p])] \in {"None", "Feed", "Grain", "Harvest"}
 
 \* Eski adıyla NoDataRaceInvariant — geriye uyumluluk icin korundu:
+\* Aktif Feed ve Harvest banklarinin ayrik olmasini ve okuyucu dondurmasini denetler:
 NoDataRaceInvariant ==
     \A p \in Pools :
-        \A b \in 0..2 :
-            ~ (bank_owner[p][b] = "Feed" /\ bank_owner[p][b] = "Grain")
+        /\ (feed_epoch[p] > harvest_epoch[p] =>
+                BankOf(feed_epoch[p]) /= BankOf(harvest_epoch[p]))
+        /\ (lagrange_reader[p] =>
+                bank_owner[p][BankOf(harvest_epoch[p])] = "Harvest")
+        /\ PhaseValid
 
 BackpressureInvariant ==
     \A p \in Pools :

@@ -57,6 +57,7 @@ public:
         if (span.empty()) return;
 
         const size_t total_elements = span.size();
+        if (chunk_size == 0) chunk_size = 1;
         const size_t num_tasks = (total_elements + chunk_size - 1) / chunk_size;
 
         // Task context'leri heap'te değil, stack'te tek blok olarak ayırıyoruz (Hızlı)
@@ -115,6 +116,7 @@ public:
     {
         const size_t total_elements = std::min(storage1.size(), storage2.size());
         if (total_elements == 0) return;
+        if (chunk_size == 0) chunk_size = 1;
 
         const size_t num_tasks = (total_elements + chunk_size - 1) / chunk_size;
 
@@ -172,6 +174,9 @@ public:
         size_t chunk_size = 1024) noexcept
     {
         if (element_count == 0) return;
+        element_count = std::min(element_count, pool.size());
+        if (element_count == 0) return;
+        if (chunk_size == 0) chunk_size = 1;
 
         const T* read_ptr = pool.read_data();
         T* write_ptr = pool.write_data();

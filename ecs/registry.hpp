@@ -93,9 +93,9 @@ public:
 
     // İlgili havuzda yeni bir varlık yaratır
     [[nodiscard]] Entity create_entity(uint8_t pool_id) noexcept {
-        assert(pool_id < core::POOL_COUNT);
+        if (pool_id >= core::POOL_COUNT) return Entity{};
         auto& ctx = pools_[pool_id];
-        assert(ctx.active_entity_count < MAX_LOCAL_ENTITIES && "Havuz varlık kapasitesi doldu!");
+        if (ctx.active_entity_count >= MAX_LOCAL_ENTITIES) return Entity{};
 
         const uint32_t idx = ctx.active_entity_count++;
         const uint32_t gen = ctx.generations[idx];
@@ -135,23 +135,35 @@ public:
         if (entity_index >= MAX_LOCAL_ENTITIES) return false;
 
         ComponentArena& arena = arenas_[pool_id];
-        if (arena.component_size == 0) {
-            arena.component_size = size;
-        } else if (arena.component_size != size) {
+        const bool size_was_unset = (arena.component_size == 0);
+        if (!size_was_unset && arena.component_size != size) {
             return false; // havuz basina tek bileşen boyutu kurali
         }
 
         const size_t per_bank = size_t(core::BankPayload::USABLE_DATA_SIZE) / size_t(size);
-        if (per_bank == 0) return false; // bileşen tek bankaya bile sigmiyor
+        if (per_bank == 0) {
+            // Tarihsel davranis: asiri buyuk boyut component_size'i kilitler.
+            if (size_was_unset) arena.component_size = size;
+            return false; // bileşen tek bankaya bile sigmiyor
+        }
 
         const size_t needed_banks = (size_t(entity_index) / per_bank) + 1;
+        const size_t original_banks = arena.banks.size();
         while (arena.banks.size() < needed_banks) {
             core::BankPayload* bank = supervisor_->grant_slab_slot(pool_id);
-            if (!bank) return false;
+            if (!bank) {
+                while (arena.banks.size() > original_banks) {
+                    supervisor_->return_slab_slot(pool_id, arena.banks.back());
+                    arena.banks.pop_back();
+                }
+                if (size_was_unset) arena.component_size = 0;
+                return false;
+            }
             bank->clear(); // yeni bank: kullanicinin yazmadigi slotlar sifir
             arena.banks.push_back(bank);
         }
 
+        if (size_was_unset) arena.component_size = size;
         const auto slot = size_t(entity_index);
         auto* base = reinterpret_cast<uint8_t*>(arena.banks[slot / per_bank]->data);
         const size_t off = (slot % per_bank) * size_t(size);
@@ -182,12 +194,12 @@ public:
     }
 
     [[nodiscard]] uint32_t active_count(uint8_t pool_id) const noexcept {
-        assert(pool_id < core::POOL_COUNT);
+        if (pool_id >= core::POOL_COUNT) return 0;
         return pools_[pool_id].active_entity_count;
     }
 
     void reset_pool(uint8_t pool_id) noexcept {
-        assert(pool_id < core::POOL_COUNT);
+        if (pool_id >= core::POOL_COUNT) return;
         auto& ctx = pools_[pool_id];
         for (size_t i = 0; i < ctx.active_entity_count; ++i) {
             ctx.generations[i]++; // Eski entity'leri geçersiz kıl

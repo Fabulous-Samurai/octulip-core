@@ -52,14 +52,18 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d | head -n 1)
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d -print -quit)
+          if [ -z "$DUCKDB_DIR" ]; then
+            echo "ERROR: DuckDB release_linux_amd64 directory not found" >&2
+            exit 1
+          fi
           sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/
           sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/
           sudo ldconfig
 
       - name: Initialize CodeQL (C++26)
         if: matrix.language == 'cpp'
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@v3
         with:
           languages: cpp
           config-file: ./.github/codeql/codeql-config.yml
@@ -67,7 +71,7 @@ jobs:
 
       - name: Initialize CodeQL (Actions)
         if: matrix.language == 'actions'
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@v3
         with:
           languages: actions
           build-mode: none
@@ -86,6 +90,8 @@ jobs:
           cmake --build build-codeql --parallel
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@v3
         with:
           category: "/language:${{ matrix.language }}"
+          upload: ${{ github.event.repository.private == false && 'always' || 'false' }}
+          upload-database: ${{ github.event.repository.private == false }}

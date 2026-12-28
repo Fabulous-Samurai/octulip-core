@@ -20,7 +20,10 @@ public:
 
     // Veriyi al, en uygun hedefe (CPU veya GPU) dispatch et
     void dispatch(const math::Vec3SOA& soa, size_t count) noexcept {
-        if (count == 0) return;
+        if (count == 0) {
+            gpu_.prepare_dispatch(soa, 0);
+            return;
+        }
 
         if (count > cpu_threshold_) {
             // Yüksek hacim: GPU'ya (AoSoA) gönder
@@ -28,7 +31,8 @@ public:
             gpu_.dispatch();
         } else {
             // Düşük hacim: CPU'da (SOA) SIMD ile hallet (Branchless & Fast)
-            math::NormalizeVec3SOA(const_cast<math::Vec3SOA&>(soa), count);
+            math::Vec3SOA local{soa.x, soa.y, soa.z, soa.count};
+            math::NormalizeVec3SOA(local, count);
         }
     }
 

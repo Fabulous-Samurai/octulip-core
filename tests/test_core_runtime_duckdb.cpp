@@ -2,7 +2,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -283,6 +285,143 @@ int run_extended_branch_tests() {
         expect(bridge.dropped_count() == 1, "zero-ring dropped count");
         expect(bridge.persisted_count() == 0, "zero-ring no persist");
         bridge.stop();
+    }
+
+    // 12. DuckDB v2.0 native array_cosine_distance vector similarity query
+    {
+        storage::DuckDBBridgeConfig cfg;
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = "64MB";
+        cfg.ring_capacity = 16;
+        cfg.flush_batch_size = 1;
+        cfg.idle_sleep_ms = 1;
+        storage::DuckDBTelemetryBridge bridge(cfg);
+
+        expect(bridge.query_similar_states({1.0f, 0.0f, 0.0f, 0.0f}, 3).empty(),
+               "vector query before start empty");
+        expect(bridge.start(), "vector query bridge start");
+
+        // Guard branches + empty table
+        expect(bridge.query_similar_states({1.0f, 0.0f, 0.0f, 0.0f}, 0, 10).empty(),
+               "vector query top_k=0 empty");
+        expect(bridge.query_similar_states({1.0f, 0.0f, 0.0f, 0.0f}, 3, 0).empty(),
+               "vector query window_limit=0 empty");
+        expect(bridge.query_similar_states({0.0f, 0.0f, 0.0f, 0.0f}, 3, 10).empty(),
+               "vector query zero-norm empty");
+        expect(bridge.query_similar_states(
+                   {std::numeric_limits<float>::quiet_NaN(), 1.0f, 0.0f, 0.0f}, 3, 10).empty(),
+               "vector query NaN empty");
+        expect(bridge.query_similar_states(
+                   {std::numeric_limits<float>::infinity(), 1.0f, 0.0f, 0.0f}, 3, 10).empty(),
+               "vector query Inf empty");
+        expect(bridge.query_similar_states({1.0f, 0.0f, 0.0f, 0.0f}, 3, 10).empty(),
+               "vector query empty table empty");
+
+        // 4 samples: zero-norm row (filtered by NOT isnan), exact match, orthogonal, near match
+        storage::TelemetrySample s0{};
+        s0.timestamp_ns = 10;
+        storage::TelemetrySample s1{};
+        s1.timestamp_ns = 20;
+        s1.p99_latency_us = 10.0f;
+        s1.supervisor_active_bytes = 50;
+        s1.supervisor_capacity_bytes = 100;
+        s1.bandit_arm = 1;
+        s1.bandit_reward = 0.0f;
+        storage::TelemetrySample s2{};
+        s2.timestamp_ns = 30;
+        s2.p99_latency_us = 0.0f;
+        s2.supervisor_active_bytes = 0;
+        s2.supervisor_capacity_bytes = 100;
+        s2.bandit_arm = 2;
+        s2.bandit_reward = 10.0f;
+        storage::TelemetrySample s3{};
+        s3.timestamp_ns = 40;
+        s3.p99_latency_us = 10.0f;
+        s3.supervisor_active_bytes = 50;
+        s3.supervisor_capacity_bytes = 100;
+        s3.bandit_arm = 3;
+        s3.bandit_reward = 1.0f;
+
+        expect(bridge.push_sample(s0), "vector s0 push");
+        expect(bridge.push_sample(s1), "vector s1 push");
+        expect(bridge.push_sample(s2), "vector s2 push");
+        expect(bridge.push_sample(s3), "vector s3 push");
+        expect(wait_until([&] { return bridge.persisted_count() == 4; }),
+               "vector bridge persisted 4");
+
+        const auto matches = bridge.query_similar_states({10.0f, 0.5f, 0.0f, 0.0f}, 2, 100);
+        expect(matches.size() == 2, "vector query top_k=2 size");
+        if (matches.size() == 2) {
+            expect(matches[0].timestamp_ns == 20, "vector match 0 ts=20");
+            expect(matches[0].bandit_arm == 1, "vector match 0 arm=1");
+            expect(std::fabs(matches[0].cosine_distance) < 1e-4, "vector match 0 dist~0");
+            expect(matches[1].timestamp_ns == 40, "vector match 1 ts=40");
+            expect(matches[1].bandit_arm == 3, "vector match 1 arm=3");
+            expect(matches[1].cosine_distance > matches[0].cosine_distance,
+                   "vector match 1 dist > match 0");
+            expect(matches[1].cosine_distance < 0.1, "vector match 1 dist < 0.1");
+        }
+
+        const auto win_matches = bridge.query_similar_states({10.0f, 0.5f, 0.0f, 0.0f}, 2, 2);
+        expect(win_matches.size() == 2, "vector window_limit=2 size");
+        if (win_matches.size() == 2) {
+            expect(win_matches[0].timestamp_ns == 40, "vector window match 0 ts=40");
+            expect(win_matches[1].timestamp_ns == 30, "vector window match 1 ts=30");
+            expect(std::fabs(win_matches[1].cosine_distance - 1.0) < 1e-3,
+                   "vector window orthogonal dist~1");
+        }
+
+        bridge.stop();
+    }
+
+    // 13. DuckDB v2.0 vss HNSW index vector similarity query (with graceful fallback)
+    {
+        storage::DuckDBBridgeConfig cfg;
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = "64MB";
+        cfg.ring_capacity = 16;
+        cfg.flush_batch_size = 2;
+        cfg.idle_sleep_ms = 1;
+        cfg.enable_vss_hnsw = true;
+        storage::DuckDBTelemetryBridge bridge(cfg);
+        expect(bridge.start(), "vss bridge start");
+
+        storage::TelemetrySample s0{};
+        s0.timestamp_ns = 100;
+        storage::TelemetrySample s1{};
+        s1.timestamp_ns = 200;
+        s1.p99_latency_us = 10.0f;
+        s1.supervisor_active_bytes = 50;
+        s1.supervisor_capacity_bytes = 100;
+        s1.bandit_arm = 1;
+        s1.bandit_reward = 0.0f;
+        storage::TelemetrySample s2{};
+        s2.timestamp_ns = 300;
+        s2.p99_latency_us = 0.0f;
+        s2.supervisor_active_bytes = 0;
+        s2.supervisor_capacity_bytes = 100;
+        s2.bandit_arm = 2;
+        s2.bandit_reward = 10.0f;
+
+        expect(bridge.push_sample(s0), "vss s0 push");
+        expect(bridge.push_sample(s1), "vss s1 push");
+        expect(bridge.push_sample(s2), "vss s2 push");
+        expect(wait_until([&] { return bridge.persisted_count() == 3; }),
+               "vss bridge persisted 3");
+
+        const auto matches = bridge.query_similar_states({10.0f, 0.5f, 0.0f, 0.0f}, 2, 100);
+        expect(matches.size() == 2, "vss query top_k=2 size");
+        if (matches.size() == 2) {
+            expect(matches[0].timestamp_ns == 200, "vss match 0 ts=200");
+            expect(matches[0].bandit_arm == 1, "vss match 0 arm=1");
+            expect(std::fabs(matches[0].cosine_distance) < 1e-4, "vss match 0 dist~0");
+            expect(matches[1].timestamp_ns == 300, "vss match 1 ts=300");
+            expect(std::fabs(matches[1].cosine_distance - 1.0) < 1e-3,
+                   "vss match 1 orthogonal dist~1");
+        }
+        std::cout << "[VSS] mode=" << (bridge.vss_hnsw_enabled() ? "HNSW" : "fallback") << '\n';
+        bridge.stop();
+        expect(!bridge.vss_hnsw_enabled(), "vss disabled after stop");
     }
 
     return failures == 0 ? 0 : 30;

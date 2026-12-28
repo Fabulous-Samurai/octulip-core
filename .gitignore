@@ -1,6 +1,7 @@
 # Build directories & artifacts
 build/
 build-*/
+build_*/
 release-pkg/
 *.exe
 *.dll
@@ -43,3 +44,15 @@ traces/
 tools/octulip_keygen.cpp
 generated-keys-*.txt
 build/keygen.exe
+
+# Advisor-only local status reports (never pushed to repo)
+docs/status_report_*.typ
+docs/status_report_*.pdf
+
+# Lean 4 build cache
+verify/lean4/.lake/
+
+# Local SDKs, model weights & binary assets
+benchmarks/sector_branch/mujoco/
+*.symphony
+tools/visualizer-pro/assets/*.hdr

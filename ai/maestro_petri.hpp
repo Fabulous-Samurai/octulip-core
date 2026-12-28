@@ -78,6 +78,7 @@ static_assert(std::is_trivially_copyable_v<MaestroDecision>);
 class MaestroPetriNet {
     public:
     static constexpr uint32_t kMaxExpertLoad = 4;
+    static constexpr uint8_t kNoExpert = 0xFFu;
 
     MaestroPetriNet() noexcept {
         reset();
@@ -166,50 +167,81 @@ class MaestroPetriNet {
         // Petri Inhibitor Kontrolu: Secilen uzman izole veya doluysa Lagrange komsusuna sap
         auto pick_available = [&](uint8_t preferred, uint8_t avoid) -> uint8_t {
             auto can_use = [&](uint8_t id) noexcept {
+                if (id >= core::POOL_COUNT) return false;
                 const bool iso = (isolated_mask_ & (1u << id)) != 0;
                 const bool full = marking_.tokens[P_EXPERT_0 + id] >= kMaxExpertLoad;
                 return !iso && !full && id != avoid;
             };
             if (can_use(preferred)) return preferred;
 
-            dec.rerouted = true;
             for (uint8_t nb : MemoryPruningEngine::ADJACENCY[preferred]) {
-                if (can_use(nb)) return nb;
+                if (can_use(nb)) {
+                    dec.rerouted = true;
+                    return nb;
+                }
             }
             for (uint8_t id = 0; id < core::POOL_COUNT; ++id) {
-                if (can_use(id)) return id;
+                if (can_use(id)) {
+                    dec.rerouted = true;
+                    return id;
+                }
             }
-            return preferred;
+            return kNoExpert;
         };
 
-        dec.primary_expert = pick_available(e0, 255);
-        dec.expert_mask    = static_cast<uint8_t>(1u << dec.primary_expert);
+        const uint8_t primary = pick_available(e0, kNoExpert);
+        if (primary == kNoExpert) {
+            --marking_.tokens[P_TOKEN_IN];
+            dec.active_count = 0;
+            dec.expert_mask = 0;
+            dec.primary_expert = kNoExpert;
+            dec.secondary_expert = kNoExpert;
+            return dec;
+        }
+        dec.primary_expert = primary;
+        dec.expert_mask    = static_cast<uint8_t>(1u << primary);
 
         // Petri Gecisi: P_TOKEN_IN -> P_EXPERT[e] + P_IN_FLIGHT
         PetriTransition dispatch_t{};
         dispatch_t.pre[P_TOKEN_IN]  = 1;
         dispatch_t.post[P_IN_FLIGHT] = 1;
-        dispatch_t.post[P_EXPERT_0 + dec.primary_expert] = 1;
-        dispatch_t.inhibit[P_EXPERT_0 + dec.primary_expert] = kMaxExpertLoad;
+        dispatch_t.post[P_EXPERT_0 + primary] = 1;
+        dispatch_t.inhibit[P_EXPERT_0 + primary] = kMaxExpertLoad;
 
         if (dec.active_count == 2) {
-            dec.secondary_expert = pick_available(e1, dec.primary_expert);
-            dec.expert_mask     |= static_cast<uint8_t>(1u << dec.secondary_expert);
-            dispatch_t.post[P_EXPERT_0 + dec.secondary_expert] = 1;
+            const uint8_t secondary = pick_available(e1, primary);
+            if (secondary == kNoExpert) {
+                dec.active_count = 1;
+                dec.secondary_expert = primary;
+            } else {
+                dec.secondary_expert = secondary;
+                dec.expert_mask     |= static_cast<uint8_t>(1u << secondary);
+                dispatch_t.post[P_EXPERT_0 + secondary] = 1;
+                dispatch_t.inhibit[P_EXPERT_0 + secondary] = kMaxExpertLoad;
+            }
         } else {
-            dec.secondary_expert = dec.primary_expert;
+            dec.secondary_expert = primary;
         }
 
-        fire(marking_, dispatch_t);
+        if (!fire(marking_, dispatch_t)) {
+            --marking_.tokens[P_TOKEN_IN];
+            dec.active_count = 0;
+            dec.expert_mask = 0;
+            dec.primary_expert = kNoExpert;
+            dec.secondary_expert = kNoExpert;
+        }
         return dec;
     }
 
     // Token tamamlandiginda jetonlari serbest birak (P_IN_FLIGHT -> P_TOKEN_OUT)
     void complete_token(const MaestroDecision& dec) noexcept {
+        if (dec.active_count == 0) return;
+        if (dec.primary_expert >= core::POOL_COUNT) return;
         PetriTransition done_t{};
         done_t.pre[P_IN_FLIGHT] = 1;
         done_t.pre[P_EXPERT_0 + dec.primary_expert] = 1;
-        if (dec.active_count == 2 && dec.secondary_expert != dec.primary_expert) {
+        if (dec.active_count == 2 && dec.secondary_expert < core::POOL_COUNT &&
+            dec.secondary_expert != dec.primary_expert) {
             done_t.pre[P_EXPERT_0 + dec.secondary_expert] = 1;
         }
         done_t.post[P_TOKEN_OUT] = 1;

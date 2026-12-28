@@ -4,10 +4,12 @@
 #include "include/payload.hpp"
 #include "ecs/entity.hpp"
 
+#include <algorithm>
 #include <span>
 #include <concepts>
 #include <cstdint>
 #include <cassert>
+#include <limits>
 
 namespace octulip::ecs {
 
@@ -20,6 +22,7 @@ class BankComponentStorage {
 public:
     // 16 KB'a sığabilecek azami bileşen sayısı
     static constexpr size_t MAX_CAPACITY = core::BankPayload::USABLE_DATA_SIZE / sizeof(T);
+    static_assert(MAX_CAPACITY > 0, "Component type must fit in a single bank");
 
 private:
     core::BankPayload* bank_{nullptr};
@@ -30,27 +33,31 @@ public:
 
     explicit BankComponentStorage(core::BankPayload* bank) noexcept : bank_(bank) {
         if (bank_) {
-            count_ = bank_->header.payload_bytes / sizeof(T);
+            const size_t raw = static_cast<size_t>(bank_->header.payload_bytes) / sizeof(T);
+            count_ = static_cast<uint32_t>(std::min(raw, MAX_CAPACITY));
         }
     }
 
     void bind_bank(core::BankPayload* bank) noexcept {
         bank_ = bank;
         if (bank_) {
-            count_ = bank_->header.payload_bytes / sizeof(T);
+            const size_t raw = static_cast<size_t>(bank_->header.payload_bytes) / sizeof(T);
+            count_ = static_cast<uint32_t>(std::min(raw, MAX_CAPACITY));
         } else {
             count_ = 0;
         }
     }
 
     [[nodiscard]] bool can_allocate(size_t additional = 1) const noexcept {
-        return (count_ + additional) <= MAX_CAPACITY;
+        if (count_ > MAX_CAPACITY) return false;
+        return additional <= (MAX_CAPACITY - count_);
     }
 
     // Yeni bileşeni doğrudan banka belleğine yazar
     uint32_t push(const T& component) noexcept {
-        assert(bank_ != nullptr);
-        assert(count_ < MAX_CAPACITY && "BankPayload bilesen kapasitesi doldu!");
+        if (bank_ == nullptr || count_ >= MAX_CAPACITY) {
+            return std::numeric_limits<uint32_t>::max();
+        }
 
         auto* storage = reinterpret_cast<T*>(bank_->data);
         const uint32_t idx = count_++;

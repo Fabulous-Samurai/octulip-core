@@ -55,6 +55,7 @@ public:
     // T-Akyuvar (Sentinel) bir anomali tespit ettiğinde çağrılır.
     // TLA+ Kuralı: PoisonAndIsolate (Zehirlenme ve İzolasyon aynı anda, atomik yapılır)
     void poison_and_isolate(size_t atom_idx) noexcept {
+        if (atom_idx >= atoms_.size()) return;
         uint32_t expected = AtomicCell::pack(AtomState::Healthy, true, false);
         constexpr uint32_t desired = AtomicCell::pack(AtomState::Isolated, false, true);
         // Sadece sağlıklı ve bağlı hücreler tek CAS ile izole edilip honeypot'a alınabilir
@@ -65,6 +66,7 @@ public:
     // TLA+ Kuralı: Mitosis (Hücre bölünmesi ve dirilme)
     // Sistem hileciyi yeterince izledikten sonra temiz bir klon başlatır.
     void mitosis(size_t atom_idx) noexcept {
+        if (atom_idx >= atoms_.size()) return;
         uint32_t expected = AtomicCell::pack(AtomState::Isolated, false, true);
         constexpr uint32_t desired = AtomicCell::pack(AtomState::Healthy, true, false);
         // Sadece izole edilmiş hücreler tek CAS ile temizlenip sağlıklı duruma döner
@@ -73,14 +75,17 @@ public:
     }
 
     [[nodiscard]] AtomState get_state(size_t atom_idx) const noexcept {
+        if (atom_idx >= atoms_.size()) return AtomState::Healthy;
         return AtomicCell::unpack_state(atoms_[atom_idx].word.load(std::memory_order_acquire));
     }
 
     [[nodiscard]] bool is_bond_active(size_t atom_idx) const noexcept {
+        if (atom_idx >= atoms_.size()) return false;
         return AtomicCell::unpack_ion_bond(atoms_[atom_idx].word.load(std::memory_order_acquire));
     }
 
     [[nodiscard]] bool is_decoy_active(size_t atom_idx) const noexcept {
+        if (atom_idx >= atoms_.size()) return false;
         return AtomicCell::unpack_decoy_mode(atoms_[atom_idx].word.load(std::memory_order_acquire));
     }
 };

@@ -43,15 +43,21 @@ public:
     template <typename T>
     requires (sizeof(T) <= core::BankPayload::USABLE_DATA_SIZE)
     void push_packet(uint8_t pool_id, const T* data_ptr, size_t count = 1, uint64_t tag = 0) noexcept {
+        if (!is_initialized_) return;
         assert(is_initialized_);
+        if (count != 0 && !data_ptr) return;
+        if (count > core::BankPayload::USABLE_DATA_SIZE / sizeof(T)) return;
         const size_t total_bytes = sizeof(T) * count;
         assert(total_bytes <= core::BankPayload::USABLE_DATA_SIZE);
 
         auto* bank = supervisor::EpochGuard::acquire_feed_lossless(supervisor_, pool_id);
+        if (!bank) return;
         bank->header.tag = tag;
 
-        std::memcpy(bank->data, data_ptr, total_bytes);
-        supervisor_.commit_feed(pool_id, static_cast<uint32_t>(total_bytes));
+        if (total_bytes != 0) {
+            std::memcpy(bank->data, data_ptr, total_bytes);
+        }
+        (void)supervisor_.commit_feed(pool_id, bank, static_cast<uint32_t>(total_bytes));
     }
 
     // --- 1b. SIFIR PARCALANMALI SLAB TOPLU BESLEME (PetalSlabView<T>) ---
@@ -59,11 +65,12 @@ public:
     [[nodiscard]] size_t push_slab_batch(uint8_t pool_id, std::span<const T> items, uint64_t tag = 0) noexcept {
         assert(is_initialized_);
         auto* bank = supervisor::EpochGuard::acquire_feed_lossless(supervisor_, pool_id);
+        if (!bank) return 0;
         bank->header.tag = tag;
         core::PetalSlabView<T> slab(*bank);
         slab.reset();
         const size_t written = slab.push_bulk(items);
-        supervisor_.commit_feed(pool_id, bank->header.payload_bytes);
+        (void)supervisor_.commit_feed(pool_id, bank, bank->header.payload_bytes);
         return written;
     }
 
@@ -72,9 +79,10 @@ public:
     void harvest_slab_batch(uint8_t pool_id, Fn&& consume_span) noexcept {
         assert(is_initialized_);
         auto* bank = supervisor::EpochGuard::acquire_harvest_lossless(supervisor_, pool_id);
+        if (!bank) return;
         core::PetalSlabView<T> slab(const_cast<core::BankPayload&>(*bank));
         consume_span(slab.span());
-        supervisor::EpochGuard::release_harvest_lossless(supervisor_, pool_id);
+        supervisor::EpochGuard::release_harvest_lossless(supervisor_, pool_id, bank);
     }
 
     // Doğrudan banka işaretçisi alıp yerinde (in-place) yazmak isteyen HPC modülleri için
@@ -84,6 +92,8 @@ public:
     }
 
     void commit_feed_buffer(uint8_t pool_id, uint32_t bytes_written, uint64_t tag = 0) noexcept {
+        if (!is_initialized_) return;
+        if (bytes_written > core::BankPayload::USABLE_DATA_SIZE) return;
         (void)tag; // Şimdilik tag kullanılmıyor, header güncellenebilir.
         // Bank zaten acquire_feed_buffer ile alındı, sadece durumu commit ediliyor.
         supervisor_.commit_feed(pool_id, bytes_written);
@@ -95,24 +105,30 @@ public:
     void process_in_place(uint8_t pool_id, Fn&& compute_kernel) noexcept {
         assert(is_initialized_);
         auto* bank = supervisor::EpochGuard::acquire_grain_lossless(supervisor_, pool_id);
+        if (!bank) return;
 
         compute_kernel(*bank);
 
-        supervisor_.commit_grain(pool_id);
+        (void)supervisor_.commit_grain(pool_id, bank);
     }
 
     // --- 3. KOMŞULUK VE LAGRANGE KÖPRÜSÜ (TOPOLOJİK TAKAS) ---
     [[nodiscard]] std::span<const std::byte> acquire_neighbor_view(uint8_t local_pool, uint8_t edge_idx) noexcept {
+        if (!is_initialized_) return {};
         assert(is_initialized_);
-        const auto* bridge_bank = supervisor_.bridge_harvest_acquire(local_pool, edge_idx);
+        const auto* bridge_bank = supervisor_.bridge_harvest_acquire_locked(local_pool, edge_idx);
         if (!bridge_bank) return {};
 
-        return {reinterpret_cast<const std::byte*>(bridge_bank->data), bridge_bank->header.payload_bytes};
+        const size_t size = (bridge_bank->header.payload_bytes <= core::BankPayload::USABLE_DATA_SIZE)
+            ? bridge_bank->header.payload_bytes
+            : core::BankPayload::USABLE_DATA_SIZE;
+        return {reinterpret_cast<const std::byte*>(bridge_bank->data), size};
     }
 
     void release_neighbor_view(uint8_t local_pool, uint8_t edge_idx, uint64_t target_epoch) noexcept {
+        if (!is_initialized_) return;
         assert(is_initialized_);
-        supervisor_.bridge_harvest_release(local_pool, edge_idx, target_epoch);
+        supervisor_.bridge_harvest_release_locked(local_pool, edge_idx, target_epoch);
     }
 
     // --- 4. TÜKETİM / HASAT (HARVEST) ---
@@ -121,10 +137,11 @@ public:
     void harvest_packet(uint8_t pool_id, Fn&& consume_kernel) noexcept {
         assert(is_initialized_);
         auto* bank = supervisor::EpochGuard::acquire_harvest_lossless(supervisor_, pool_id);
+        if (!bank) return;
 
         consume_kernel(*bank);
 
-        supervisor::EpochGuard::release_harvest_lossless(supervisor_, pool_id);
+        supervisor::EpochGuard::release_harvest_lossless(supervisor_, pool_id, bank);
     }
 
     [[nodiscard]] supervisor::OctahedralMemorySupervisor& raw_supervisor() noexcept {

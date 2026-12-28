@@ -16,8 +16,8 @@ namespace octulip::supervisor {
 
 class OctahedralMemorySupervisor {
     private:
-    struct Tulip {
-        std::array<octulip::core::BankPayload*, 3> petals{{nullptr, nullptr, nullptr}};
+    struct alignas(64) Tulip {
+        std::array<std::atomic<octulip::core::BankPayload*>, 3> petals{};
         alignas(64) std::array<std::atomic<uint32_t>, 3> states{{0, 0, 0}};
     };
 
@@ -25,14 +25,75 @@ class OctahedralMemorySupervisor {
     std::unique_ptr<octulip::core::BankPayload[]> heap_petal_backing_;
     std::array<std::atomic<uint32_t>, octulip::core::POOL_COUNT> bridge_lease_count_{};
 
+struct SpinGuard {
+    std::atomic_flag& flag;
+    explicit SpinGuard(std::atomic_flag& f) noexcept : flag(f) {
+        while (flag.test_and_set(std::memory_order_acquire)) {
+            octulip::core::cpu_relax();
+        }
+    }
+    ~SpinGuard() noexcept {
+        flag.clear(std::memory_order_release);
+    }
+    SpinGuard(const SpinGuard&) = delete;
+    SpinGuard& operator=(const SpinGuard&) = delete;
+};
+
 struct SlabPool {
+    alignas(64) std::atomic_flag lock = ATOMIC_FLAG_INIT;
     std::vector<std::unique_ptr<octulip::core::BankPayload[]>> slabs;
     std::vector<octulip::core::BankPayload*> free_banks;
-    size_t active_bank_count{0};
-    size_t capacity{0};
+    std::atomic<size_t> active_bank_count{0};
+    std::atomic<size_t> capacity{0};
 };
 std::array<SlabPool, octulip::core::POOL_COUNT> slab_pools_{};
 bool arena_backed_{false};
+
+bool expand_pool_locked(SlabPool& pool, size_t num_banks_to_add) noexcept {
+    const size_t cap = pool.capacity.load(std::memory_order_relaxed);
+    if (cap > octulip::core::MAX_BANK_COUNT ||
+        num_banks_to_add > octulip::core::MAX_BANK_COUNT - cap) {
+        return false;
+    }
+    if (num_banks_to_add == 0) return true;
+
+    try {
+        pool.free_banks.reserve(pool.free_banks.size() + num_banks_to_add);
+        pool.slabs.reserve(pool.slabs.size() + 1);
+        auto new_slab = std::make_unique<octulip::core::BankPayload[]>(num_banks_to_add);
+        for (size_t i = 0; i < num_banks_to_add; ++i) {
+            new_slab[i].clear();
+            pool.free_banks.push_back(&new_slab[i]);
+        }
+        pool.slabs.push_back(std::move(new_slab));
+    } catch (...) {
+        return false;
+    }
+    pool.capacity.store(cap + num_banks_to_add, std::memory_order_release);
+    return true;
+}
+
+static bool checked_mul_size(size_t a, size_t b, size_t& out) noexcept {
+    if (a != 0 && b > (~size_t{0}) / a) return false;
+    out = a * b;
+    return true;
+}
+
+static bool checked_add_size(size_t a, size_t b, size_t& out) noexcept {
+    if (b > (~size_t{0}) - a) return false;
+    out = a + b;
+    return true;
+}
+
+void reset_slab_pools_state() noexcept {
+    for (auto& pool : slab_pools_) {
+        SpinGuard guard(pool.lock);
+        pool.free_banks.clear();
+        pool.slabs.clear();
+        pool.active_bank_count.store(0, std::memory_order_release);
+        pool.capacity.store(0, std::memory_order_release);
+    }
+}
 
 public:
 OctahedralMemorySupervisor() = default;
@@ -40,19 +101,38 @@ OctahedralMemorySupervisor() = default;
 // Standart baslatma (geriye uyumlu: OS heap uzerinden tahsis)
 [[nodiscard]] bool initialize(size_t initial_banks_per_pool = 3) noexcept {
     arena_backed_ = false;
+    reset_slab_pools_state();
+    for (auto& leases : bridge_lease_count_) {
+        leases.store(0, std::memory_order_release);
+    }
+    if (initial_banks_per_pool > octulip::core::MAX_BANK_COUNT) return false;
+
     const size_t total_petals = octulip::core::POOL_COUNT * 3;
-    heap_petal_backing_ = std::make_unique<octulip::core::BankPayload[]>(total_petals);
+    try {
+        heap_petal_backing_ = std::make_unique<octulip::core::BankPayload[]>(total_petals);
+    } catch (...) {
+        return false;
+    }
 
     for (size_t i = 0; i < octulip::core::POOL_COUNT; ++i) {
         for (size_t j = 0; j < 3; ++j) {
             auto* ptr = &heap_petal_backing_[i * 3 + j];
             ptr->clear();
-            tulips_[i].petals[j] = ptr;
+            tulips_[i].petals[j].store(ptr, std::memory_order_relaxed);
             tulips_[i].states[j].store(0, std::memory_order_relaxed);
         }
     }
     for (size_t i = 0; i < octulip::core::POOL_COUNT; ++i) {
-        expand_pool(static_cast<uint8_t>(i), initial_banks_per_pool);
+        bool ok = false;
+        {
+            SlabPool& pool = slab_pools_[i];
+            SpinGuard guard(pool.lock);
+            ok = expand_pool_locked(pool, initial_banks_per_pool);
+        }
+        if (!ok) {
+            reset_slab_pools_state();
+            return false;
+        }
     }
     return true;
 }
@@ -62,11 +142,23 @@ OctahedralMemorySupervisor() = default;
 [[nodiscard]] bool initialize_in_arena(void* arena_base,
                                        size_t arena_bytes,
                                        size_t initial_banks_per_pool = 16) noexcept {
-    if (!arena_base) return false;
+    arena_backed_ = false;
+    reset_slab_pools_state();
+    for (auto& leases : bridge_lease_count_) {
+        leases.store(0, std::memory_order_release);
+    }
+    if (!arena_base || initial_banks_per_pool > octulip::core::MAX_BANK_COUNT) return false;
 
-    const size_t total_petals = octulip::core::POOL_COUNT * 3;
-    const size_t total_slabs  = octulip::core::POOL_COUNT * initial_banks_per_pool;
-    if (const size_t required = (total_petals + total_slabs) * sizeof(octulip::core::BankPayload); arena_bytes < required) return false;
+    constexpr size_t total_petals = octulip::core::POOL_COUNT * 3;
+    size_t total_slabs = 0;
+    size_t total_banks = 0;
+    size_t required = 0;
+    if (!checked_mul_size(octulip::core::POOL_COUNT, initial_banks_per_pool, total_slabs) ||
+        !checked_add_size(total_petals, total_slabs, total_banks) ||
+        !checked_mul_size(total_banks, sizeof(octulip::core::BankPayload), required) ||
+        arena_bytes < required) {
+        return false;
+    }
 
     heap_petal_backing_.reset();
     auto* base = static_cast<octulip::core::BankPayload*>(arena_base);
@@ -76,24 +168,29 @@ OctahedralMemorySupervisor() = default;
         for (size_t j = 0; j < 3; ++j) {
             auto* ptr = &base[cursor++];
             ptr->clear();
-            tulips_[i].petals[j] = ptr;
+            tulips_[i].petals[j].store(ptr, std::memory_order_relaxed);
             tulips_[i].states[j].store(0, std::memory_order_relaxed);
         }
     }
 
-    for (size_t i = 0; i < octulip::core::POOL_COUNT; ++i) {
-        SlabPool& pool = slab_pools_[i];
-        pool.slabs.clear();
-        pool.free_banks.clear();
-        pool.active_bank_count = 0;
-        pool.capacity = initial_banks_per_pool;
-        pool.free_banks.reserve(initial_banks_per_pool);
+    try {
+        for (size_t i = 0; i < octulip::core::POOL_COUNT; ++i) {
+            SlabPool& pool = slab_pools_[i];
+            SpinGuard guard(pool.lock);
+            pool.free_banks.reserve(initial_banks_per_pool);
 
-        for (size_t b = 0; b < initial_banks_per_pool; ++b) {
-            auto* ptr = &base[cursor++];
-            ptr->clear();
-            pool.free_banks.push_back(ptr);
+            for (size_t b = 0; b < initial_banks_per_pool; ++b) {
+                auto* ptr = &base[cursor++];
+                ptr->clear();
+                pool.free_banks.push_back(ptr);
+            }
+            pool.active_bank_count.store(0, std::memory_order_release);
+            pool.capacity.store(initial_banks_per_pool, std::memory_order_release);
         }
+    } catch (...) {
+        reset_slab_pools_state();
+        arena_backed_ = false;
+        return false;
     }
 
     arena_backed_ = true;
@@ -105,15 +202,8 @@ OctahedralMemorySupervisor() = default;
 void expand_pool(uint8_t pool_id, size_t num_banks_to_add) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return;
     SlabPool& pool = slab_pools_[pool_id];
-    if (pool.capacity + num_banks_to_add > octulip::core::MAX_BANK_COUNT) return;
-
-    auto new_slab = std::make_unique<octulip::core::BankPayload[]>(num_banks_to_add);
-    for (size_t i = 0; i < num_banks_to_add; ++i) {
-        new_slab[i].clear();
-        pool.free_banks.push_back(&new_slab[i]);
-    }
-    pool.slabs.push_back(std::move(new_slab));
-    pool.capacity += num_banks_to_add;
+    SpinGuard guard(pool.lock);
+    (void)expand_pool_locked(pool, num_banks_to_add);
 }
 
 [[nodiscard]] octulip::core::BankPayload* grant_feed_slot(uint8_t pool_id) noexcept {
@@ -123,13 +213,17 @@ void expand_pool(uint8_t pool_id, size_t num_banks_to_add) noexcept {
         uint32_t expected = 0;
         if (tulip.states[i].compare_exchange_strong(expected, 1)) {
             // State 1 (Writing) artik bu thread'e ait; header.status burada guvenli.
-            tulip.petals[i]->header.status = octulip::core::BankState::Writing;
-            return tulip.petals[i];
+            auto* p = tulip.petals[i].load(std::memory_order_acquire);
+            p->header.status = octulip::core::BankState::Writing;
+            return p;
         }
     }
     return nullptr;
 }
 
+// NOTE: Single-Producer per pool (SPSC-per-pool) convenience overload.
+// Multi-producer callers sharing the same pool_id MUST use
+// commit_feed(pool_id, bank, bytes) so only the caller's own slot is published.
 void commit_feed(uint8_t pool_id, uint32_t bytes) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return;
     Tulip& tulip = tulips_[pool_id];
@@ -137,12 +231,32 @@ void commit_feed(uint8_t pool_id, uint32_t bytes) noexcept {
         // State 1 -> 10 (Committing) -> 2 (Ready): header yazimi yayindan ONCE biter.
         uint32_t expected = 1;
         if (tulip.states[i].compare_exchange_strong(expected, 10, std::memory_order_acq_rel)) {
-            tulip.petals[i]->header.payload_bytes = bytes;
-            tulip.petals[i]->header.status = octulip::core::BankState::Ready;
+            auto* p = tulip.petals[i].load(std::memory_order_acquire);
+            p->header.payload_bytes = bytes;
+            p->header.status = octulip::core::BankState::Ready;
             tulip.states[i].store(2, std::memory_order_release);
             return;
         }
     }
+}
+
+// Ownership-safe multi-producer commit: publishes only if `bank` matches the
+// petal slot acquired by this caller via grant_feed_slot(pool_id).
+bool commit_feed(uint8_t pool_id, octulip::core::BankPayload* bank, uint32_t bytes) noexcept {
+    if (pool_id >= octulip::core::POOL_COUNT || !bank) return false;
+    Tulip& tulip = tulips_[pool_id];
+    for (int i = 0; i < 3; ++i) {
+        if (tulip.petals[i].load(std::memory_order_acquire) != bank) continue;
+        uint32_t expected = 1;
+        if (tulip.states[i].compare_exchange_strong(expected, 10, std::memory_order_acq_rel)) {
+            bank->header.payload_bytes = bytes;
+            bank->header.status = octulip::core::BankState::Ready;
+            tulip.states[i].store(2, std::memory_order_release);
+            return true;
+        }
+        return false;
+    }
+    return false;
 }
 
 [[nodiscard]] octulip::core::BankPayload* grant_grain_slot(uint8_t pool_id) noexcept {
@@ -151,13 +265,16 @@ void commit_feed(uint8_t pool_id, uint32_t bytes) noexcept {
     for (int i = 0; i < 3; ++i) {
         uint32_t expected = 2;
         if (tulip.states[i].compare_exchange_strong(expected, 3)) {
-            tulip.petals[i]->header.status = octulip::core::BankState::Reading;
-            return tulip.petals[i];
+            auto* p = tulip.petals[i].load(std::memory_order_acquire);
+            p->header.status = octulip::core::BankState::Reading;
+            return p;
         }
     }
     return nullptr;
 }
 
+// NOTE: Single-Consumer per pool convenience overload.
+// Multi-consumer callers sharing the same pool_id MUST use commit_grain(pool_id, bank).
 void commit_grain(uint8_t pool_id) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return;
     Tulip& tulip = tulips_[pool_id];
@@ -165,11 +282,29 @@ void commit_grain(uint8_t pool_id) noexcept {
         uint32_t expected = 3;
         // State 3 -> 30 (Committing grain) -> 4 (Harvested)
         if (tulip.states[i].compare_exchange_strong(expected, 30, std::memory_order_acq_rel)) {
-            tulip.petals[i]->header.status = octulip::core::BankState::Harvested;
+            auto* p = tulip.petals[i].load(std::memory_order_acquire);
+            p->header.status = octulip::core::BankState::Harvested;
             tulip.states[i].store(4, std::memory_order_release);
             return;
         }
     }
+}
+
+// Ownership-safe multi-consumer commit: transitions only the slot matching `bank`.
+bool commit_grain(uint8_t pool_id, octulip::core::BankPayload* bank) noexcept {
+    if (pool_id >= octulip::core::POOL_COUNT || !bank) return false;
+    Tulip& tulip = tulips_[pool_id];
+    for (int i = 0; i < 3; ++i) {
+        if (tulip.petals[i].load(std::memory_order_acquire) != bank) continue;
+        uint32_t expected = 3;
+        if (tulip.states[i].compare_exchange_strong(expected, 30, std::memory_order_acq_rel)) {
+            bank->header.status = octulip::core::BankState::Harvested;
+            tulip.states[i].store(4, std::memory_order_release);
+            return true;
+        }
+        return false;
+    }
+    return false;
 }
 
 [[nodiscard]] octulip::core::BankPayload* grant_harvest_slot(uint8_t pool_id) noexcept {
@@ -178,29 +313,44 @@ void commit_grain(uint8_t pool_id) noexcept {
     for (int i = 0; i < 3; ++i) {
         uint32_t expected = 4;
         if (tulip.states[i].compare_exchange_strong(expected, 5)) {
-            return tulip.petals[i];
+            return tulip.petals[i].load(std::memory_order_acquire);
         }
     }
     return nullptr;
 }
 
 bool try_swap_with_neighbor(uint8_t pool_id, Tulip& tulip, int petal_idx) noexcept {
+    if (pool_id >= octulip::core::POOL_COUNT || petal_idx < 0 || petal_idx >= 3) return false;
     for (int edge = 0; edge < 3; ++edge) {
         uint8_t neighbor_pool = get_neighbor_pool(pool_id, static_cast<uint8_t>(edge));
+        if (neighbor_pool >= octulip::core::POOL_COUNT) continue;
         Tulip& neighbor_tulip = tulips_[neighbor_pool];
         for (int j = 0; j < 3; ++j) {
             uint32_t neighbor_expected = 0;
-            if (neighbor_tulip.states[j].compare_exchange_strong(neighbor_expected, 6)) {
-                std::swap(tulip.petals[petal_idx], neighbor_tulip.petals[j]);
-                neighbor_tulip.petals[j]->header.status = octulip::core::BankState::Ready;
-                neighbor_tulip.states[j].store(2, std::memory_order_release);
-                return true;
+            if (!neighbor_tulip.states[j].compare_exchange_strong(neighbor_expected, 6)) {
+                continue;
             }
+            auto* a = tulip.petals[petal_idx].load(std::memory_order_relaxed);
+            auto* b = neighbor_tulip.petals[j].load(std::memory_order_relaxed);
+            if (!a || !b || a == b) {
+                neighbor_tulip.states[j].store(0, std::memory_order_release);
+                continue;
+            }
+            tulip.petals[petal_idx].store(b, std::memory_order_release);
+            neighbor_tulip.petals[j].store(a, std::memory_order_release);
+            // Recycle the old harvested bank back to the neighbor as a clean
+            // free slot; never republish stale harvested data as Ready.
+            a->clear();
+            a->header.status = octulip::core::BankState::Uninitialized;
+            neighbor_tulip.states[j].store(0, std::memory_order_release);
+            return true;
         }
     }
     return false;
 }
 
+// NOTE: Single-Harvester per pool convenience overload.
+// Multi-harvester callers sharing the same pool_id MUST use release_harvest_slot(pool_id, bank).
 bool release_harvest_slot(uint8_t pool_id) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return false;
     if (bridge_lease_count_[pool_id].load(std::memory_order_acquire) > 0) {
@@ -212,8 +362,10 @@ bool release_harvest_slot(uint8_t pool_id) noexcept {
         uint32_t expected = 5;
         if (tulip.states[i].compare_exchange_strong(expected, 6)) {
             (void)try_swap_with_neighbor(pool_id, tulip, i);
-            tulip.petals[i]->clear();
-            tulip.petals[i]->header.status = octulip::core::BankState::Uninitialized;
+            if (auto* p = tulip.petals[i].load(std::memory_order_acquire)) {
+                p->clear();
+                p->header.status = octulip::core::BankState::Uninitialized;
+            }
             tulip.states[i].store(0, std::memory_order_release);
             return true;
         }
@@ -221,17 +373,44 @@ bool release_harvest_slot(uint8_t pool_id) noexcept {
     return false;
 }
 
-// --- SLAB HAVUZ YONETIMI ---
+// Ownership-safe multi-harvester release: releases only the slot matching `bank`.
+bool release_harvest_slot(uint8_t pool_id, octulip::core::BankPayload* bank) noexcept {
+    if (pool_id >= octulip::core::POOL_COUNT || !bank) return false;
+    if (bridge_lease_count_[pool_id].load(std::memory_order_acquire) > 0) {
+        return false;
+    }
+    Tulip& tulip = tulips_[pool_id];
+
+    for (int i = 0; i < 3; ++i) {
+        if (tulip.petals[i].load(std::memory_order_acquire) != bank) continue;
+        uint32_t expected = 5;
+        if (tulip.states[i].compare_exchange_strong(expected, 6)) {
+            (void)try_swap_with_neighbor(pool_id, tulip, i);
+            if (auto* p = tulip.petals[i].load(std::memory_order_acquire)) {
+                p->clear();
+                p->header.status = octulip::core::BankState::Uninitialized;
+            }
+            tulip.states[i].store(0, std::memory_order_release);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+// --- SLAB HAVUZ YONETIMI (Thread-Safe per-pool SpinGuard) ---
 [[nodiscard]] octulip::core::BankPayload* grant_slab_slot(uint8_t pool_id) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
     SlabPool& pool = slab_pools_[pool_id];
+    SpinGuard guard(pool.lock);
     if (pool.free_banks.empty()) {
-        expand_pool(pool_id, std::max(static_cast<size_t>(1), pool.capacity));
+        const size_t cap = pool.capacity.load(std::memory_order_relaxed);
+        expand_pool_locked(pool, std::max(static_cast<size_t>(1), cap));
         if (pool.free_banks.empty()) return nullptr;
     }
     auto* bank = pool.free_banks.back();
     pool.free_banks.pop_back();
-    pool.active_bank_count++;
+    pool.active_bank_count.fetch_add(1, std::memory_order_acq_rel);
     bank->header.status = octulip::core::BankState::Writing;
     return bank;
 }
@@ -239,16 +418,25 @@ bool release_harvest_slot(uint8_t pool_id) noexcept {
 void return_slab_slot(uint8_t pool_id, octulip::core::BankPayload* bank) noexcept {
     if (!bank || pool_id >= octulip::core::POOL_COUNT) return;
     bank->clear();
-    slab_pools_[pool_id].free_banks.push_back(bank);
-    slab_pools_[pool_id].active_bank_count--;
+    SlabPool& pool = slab_pools_[pool_id];
+    SpinGuard guard(pool.lock);
+    pool.free_banks.push_back(bank);
+    const size_t active = pool.active_bank_count.load(std::memory_order_relaxed);
+    if (active > 0) {
+        pool.active_bank_count.store(active - 1, std::memory_order_release);
+    }
 }
 
 [[nodiscard]] size_t slab_active_count(uint8_t pool_id) const noexcept {
-    return (pool_id < octulip::core::POOL_COUNT) ? slab_pools_[pool_id].active_bank_count : 0;
+    return (pool_id < octulip::core::POOL_COUNT)
+        ? slab_pools_[pool_id].active_bank_count.load(std::memory_order_acquire)
+        : 0;
 }
 
 [[nodiscard]] size_t slab_capacity(uint8_t pool_id) const noexcept {
-    return (pool_id < octulip::core::POOL_COUNT) ? slab_pools_[pool_id].capacity : 0;
+    return (pool_id < octulip::core::POOL_COUNT)
+        ? slab_pools_[pool_id].capacity.load(std::memory_order_acquire)
+        : 0;
 }
 
 [[nodiscard]] octulip::core::BankPayload* bridge_harvest_acquire(uint8_t local_pool, uint8_t edge_idx) noexcept {
@@ -290,7 +478,9 @@ void bridge_harvest_release(uint8_t local_pool, uint8_t edge_idx, uint64_t targe
 [[nodiscard]] uint64_t get_harvest_epoch(uint8_t pool_id) const noexcept { (void)pool_id; return 1; }
 [[nodiscard]] size_t get_active_count(uint8_t pool_id) const noexcept { (void)pool_id; return 3; }
 [[nodiscard]] size_t get_capacity(uint8_t pool_id) const noexcept {
-    return (pool_id < octulip::core::POOL_COUNT) ? slab_pools_[pool_id].capacity : 0;
+    return (pool_id < octulip::core::POOL_COUNT)
+        ? slab_pools_[pool_id].capacity.load(std::memory_order_acquire)
+        : 0;
 }
 };
 

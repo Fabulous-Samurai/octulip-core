@@ -40,6 +40,55 @@ struct MambaHfConfig {
     float    rms_eps{1e-5f};
 };
 
+[[nodiscard]] constexpr bool validate_mamba_hf_config(const MambaHfConfig& c) noexcept {
+    if (c.d_model == 0 || c.d_inner == 0 || c.vocab_size == 0 || c.raw_vocab_size == 0 ||
+        c.d_state == 0 || c.d_conv == 0 || c.dt_rank == 0 || c.n_layers == 0) {
+        return false;
+    }
+    if (c.n_layers > 512 || c.d_model > 16384 || c.d_inner > 16384 ||
+        c.d_state > 4096 || c.d_conv > 64 || c.dt_rank > 16384 ||
+        c.vocab_size > 4194304 || c.raw_vocab_size > c.vocab_size) {
+        return false;
+    }
+    if ((c.d_model % 32) != 0 || (c.d_inner % 32) != 0 || (c.vocab_size % 32) != 0 ||
+        (c.dt_rank % 32) != 0) {
+        return false;
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool mamba_hf_weight_counts(const MambaHfConfig& c, uint64_t& q4_blocks,
+                                                 uint64_t& f32_count) noexcept {
+    const uint64_t D = c.d_model, I = c.d_inner, S = c.d_state;
+    const uint64_t R = c.dt_rank, V = c.vocab_size, L = c.n_layers, K = c.d_conv;
+    auto madd = [](uint64_t& acc, uint64_t a, uint64_t b, uint64_t mult) noexcept -> bool {
+        uint64_t t = 0;
+        if (!checked_mul_u64(a, b, t)) return false;
+        if (!checked_mul_u64(t, mult, t)) return false;
+        return checked_add_u64(acc, t, acc);
+    };
+    uint64_t layer_q4 = 0, layer_f32 = 0, lm_head = 0, total_q4 = 0, total_f32 = 0;
+    if (!madd(layer_q4, I, D, 2) || !madd(layer_q4, R + 2 * S, I, 1) ||
+        !madd(layer_q4, I, R, 1) || !madd(layer_q4, D, I, 1)) {
+        return false;
+    }
+    if (!checked_mul_u64(V, D, lm_head)) return false;
+    if (!madd(total_q4, L, layer_q4, 1) || !checked_add_u64(total_q4, lm_head / 32, total_q4)) {
+        return false;
+    }
+    if (!madd(layer_f32, I, K, 1) || !madd(layer_f32, I, S, 1) || !madd(layer_f32, D, 1, 1) ||
+        !madd(layer_f32, I, 1, 3)) {
+        return false;
+    }
+    if (!checked_mul_u64(L, layer_f32, total_f32) || !checked_add_u64(total_f32, lm_head, total_f32) ||
+        !checked_add_u64(total_f32, D, total_f32)) {
+        return false;
+    }
+    q4_blocks = total_q4;
+    f32_count = total_f32;
+    return true;
+}
+
 #pragma pack(push, 1)
 struct SymphonyV4Header {
     uint32_t      magic{0x59485053u}; // 'SPHY'
@@ -80,10 +129,12 @@ class MambaHfEngine {
 
     // Test/dogrulama icin sentetik HF Mamba-370M uyumlu baslatma
     [[nodiscard]] bool initialize_synthetic(MambaHfConfig cfg, uint32_t seed = 42) {
-        if ((cfg.d_model % 32) != 0 || (cfg.d_inner % 32) != 0 || (cfg.vocab_size % 32) != 0) {
-            return false;
-        }
+        loaded_ = false;
+        if (!validate_mamba_hf_config(cfg)) return false;
+        uint64_t q4_total = 0, f32_total = 0;
+        if (!mamba_hf_weight_counts(cfg, q4_total, f32_total)) return false;
         mapped_.close();
+        clear_views();
         cfg_ = cfg;
 
         const uint32_t D = cfg_.d_model;
@@ -92,18 +143,14 @@ class MambaHfEngine {
         const uint32_t R = cfg_.dt_rank;
         const uint32_t V = cfg_.vocab_size;
 
-        // x_proj cikis boyutu (R + 2*S) 32'nin kati olmayabilir -> sadece Q4 satir ici cols (I) 32'nin kati olmali!
-        const size_t q4_per_layer =
-        (2ULL * I * D + static_cast<size_t>(R + 2 * S) * I + I * R + D * I) / 32;
-        const size_t q4_lm_head = (static_cast<size_t>(V) * D) / 32;
-        const size_t f32_per_layer = D + I * cfg_.d_conv + I + I + I * S + I;
-        const size_t f32_global = static_cast<size_t>(V) * D + D;
-
-        // Note: R (dt_rank) 32'nin kati olmali (mamba-370m-hf: dt_rank=64 -> 64%32==0!)
-        if ((R % 32) != 0) return false;
-
-        owned_q4_.resize(cfg_.n_layers * q4_per_layer + q4_lm_head);
-        owned_f32_.resize(cfg_.n_layers * f32_per_layer + f32_global);
+        try {
+            owned_q4_.resize(static_cast<size_t>(q4_total));
+            owned_f32_.resize(static_cast<size_t>(f32_total));
+        } catch (...) {
+            owned_q4_.clear();
+            owned_f32_.clear();
+            return false;
+        }
 
         uint64_t rng = seed ? seed : 1ULL;
         auto next_w = [&](float scale) noexcept -> float {
@@ -161,27 +208,46 @@ class MambaHfEngine {
         }
 
         allocate_state();
+        loaded_ = true;
         return true;
     }
 
     // Zero-Copy mmap .symphony v4 yukleme
     [[nodiscard]] bool load_symphony_v4(const std::string& path) {
+        loaded_ = false;
+        clear_views();
         if (!mapped_.open(path)) return false;
-        if (mapped_.size() < sizeof(SymphonyV4Header)) return false;
+        if (mapped_.size() < sizeof(SymphonyV4Header)) {
+            mapped_.close();
+            clear_views();
+            return false;
+        }
 
         SymphonyV4Header hdr{};
         std::memcpy(&hdr, mapped_.data(), sizeof(hdr));
-        if (hdr.magic != 0x59485053u || hdr.version != 4) {
+        if (hdr.magic != 0x59485053u || hdr.version != 4 || !validate_mamba_hf_config(hdr.cfg)) {
             mapped_.close();
+            clear_views();
             return false;
         }
         cfg_ = hdr.cfg;
 
-        const size_t q4_bytes    = hdr.total_q4_blocks * sizeof(Q4Block);
-        const size_t f32_bytes   = hdr.total_f32_count * sizeof(float);
-        const size_t total_bytes = sizeof(SymphonyV4Header) + q4_bytes + f32_bytes + hdr.vocab_blob_bytes;
-        if (mapped_.size() < total_bytes) {
+        uint64_t want_q4 = 0, want_f32 = 0;
+        if (!mamba_hf_weight_counts(hdr.cfg, want_q4, want_f32) ||
+            hdr.total_q4_blocks != want_q4 || hdr.total_f32_count != want_f32) {
             mapped_.close();
+            clear_views();
+            return false;
+        }
+        uint64_t q4_bytes = 0, f32_bytes = 0, total_bytes = 0;
+        if (!checked_mul_u64(hdr.total_q4_blocks, sizeof(Q4Block), q4_bytes) ||
+            !checked_mul_u64(hdr.total_f32_count, sizeof(float), f32_bytes) ||
+            !checked_add_u64(sizeof(SymphonyV4Header), q4_bytes, total_bytes) ||
+            !checked_add_u64(total_bytes, f32_bytes, total_bytes) ||
+            !checked_add_u64(total_bytes, hdr.vocab_blob_bytes, total_bytes) ||
+            mapped_.size() < total_bytes) {
+            mapped_.close();
+            clear_views();
             return false;
         }
 
@@ -246,6 +312,7 @@ class MambaHfEngine {
         }
 
         allocate_state();
+        loaded_ = true;
         return true;
     }
 
@@ -355,9 +422,18 @@ class MambaHfEngine {
 
     [[nodiscard]] const MambaHfConfig& config() const noexcept { return cfg_; }
     [[nodiscard]] bool is_mmap_backed() const noexcept { return mapped_.data() != nullptr; }
+    [[nodiscard]] bool is_loaded() const noexcept { return loaded_; }
     [[nodiscard]] uint64_t tokens_processed() const noexcept { return tokens_processed_; }
 
     private:
+    void clear_views() noexcept {
+        lm_head_w_ = {};
+        embed_w_ = {};
+        final_norm_ = {};
+        layers_.clear();
+        vocab_.clear();
+    }
+
     void allocate_state() {
         states_.resize(cfg_.n_layers);
         for (auto& st : states_) {
@@ -377,7 +453,7 @@ class MambaHfEngine {
 
     void parallel_q4_gemv(const Q4Block* W, const float* x, float* y,
                           uint32_t rows, uint32_t cols) noexcept {
-        const uint32_t nw = std::max(1u, rt_.work_runtime().get_stats().active_workers);
+        const uint32_t nw = std::min(std::max(1u, rt_.work_runtime().get_stats().active_workers), 64u);
         if (rows < 128 || nw <= 1) {
             hwy_q4_gemv_range(W, x, y, 0, rows, cols);
             return;
@@ -433,6 +509,7 @@ std::vector<float> scratch_x_, scratch_norm_, scratch_res_;
 std::vector<float> scratch_xz_, scratch_u_, scratch_dt_, scratch_y_, scratch_xdbl_;
 std::vector<float> scratch_logits_;
 uint64_t tokens_processed_{0};
+bool loaded_{false};
 };
 
 } // namespace octulip::bach

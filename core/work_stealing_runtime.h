@@ -5,6 +5,7 @@
 #include "profiler.hpp"
 #include "include/config.hpp" // octulip::core::cpu_relax — TEK TANIM BURADADIR.
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -119,7 +120,7 @@ public:
     }
 
 private:
-    struct Cell {
+    struct alignas(64) Cell {
         std::atomic<int64_t> seq;
         T value;
     };
@@ -146,6 +147,8 @@ public:
         : workers_(num_workers),
           deques_(num_workers),
           inboxes_(num_workers),
+          pow2_workers_(std::has_single_bit(num_workers)),
+          worker_mask_(pow2_workers_ ? (num_workers - 1u) : 0u),
           pin_cores_(pin_cores),
           idle_policy_(idle_policy),
           boost_worker_priority_(boost_worker_priority) {
@@ -173,7 +176,8 @@ public:
     [[nodiscard]] const std::vector<uint32_t>& core_map() const noexcept { return core_map_; }
 
     void start() {
-        running_.store(true, std::memory_order_relaxed);
+        if (started_.exchange(true, std::memory_order_acq_rel)) return;
+        running_.store(true, std::memory_order_release);
         for (uint32_t i = 0; i < workers_.size(); ++i) {
             workers_[i] = std::jthread([this, i]() {
                 if (pin_cores_) {
@@ -188,12 +192,13 @@ public:
     }
 
     void stop() {
-        running_.store(false, std::memory_order_relaxed);
+        running_.store(false, std::memory_order_release);
         for (auto& worker : workers_) {
             if (worker.joinable()) {
                 worker.join();
             }
         }
+        started_.store(false, std::memory_order_release);
     }
 
     // =======================================================================
@@ -248,15 +253,22 @@ public:
     }
 
     void submit(const OctulipTask& task, uint32_t worker_id) {
+        if (workers_.empty()) return;
         if (worker_id >= workers_.size()) {
-            worker_id = next_worker_.fetch_add(1, std::memory_order_relaxed) %
-                        workers_.size();
+            const uint32_t ticket = next_worker_.fetch_add(1, std::memory_order_relaxed);
+            worker_id = pow2_workers_
+                            ? (ticket & worker_mask_)
+                            : (ticket % static_cast<uint32_t>(workers_.size()));
         }
         BoundedMpmcRing<OctulipTask>& ring = inboxes_[worker_id]->ring;
         // Increment before ring.push() release-store so workers cannot decrement first.
         in_flight_.fetch_add(1, std::memory_order_relaxed);
         for (int spins = 0;; ++spins) {
             if (ring.push(task)) {
+                return;
+            }
+            if (!running_.load(std::memory_order_acquire)) {
+                in_flight_.fetch_sub(1, std::memory_order_release);
                 return;
             }
             if (spins < 64) {
@@ -289,8 +301,10 @@ private:
             core = core_map_[worker_idx];
         }
 #if defined(_WIN32)
+        if (core >= 64u) return;
         SetThreadAffinityMask(GetCurrentThread(), 1ULL << core);
 #elif defined(__linux__)
+        if (core >= static_cast<uint32_t>(CPU_SETSIZE)) return;
         cpu_set_t cpuset;
         CPU_ZERO(&cpuset);
         CPU_SET(static_cast<int>(core), &cpuset);
@@ -302,9 +316,14 @@ private:
 #if defined(_WIN32)
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 #elif defined(__linux__)
-        sched_param sp{};
-        sp.sched_priority = sched_get_priority_max(SCHED_FIFO);
-        pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+        const int pmin = sched_get_priority_min(SCHED_FIFO);
+        const int pmax = sched_get_priority_max(SCHED_FIFO);
+        if (pmin >= 0 && pmax >= pmin) {
+            const int ceiling = (pmax > pmin) ? (pmax - 1) : pmax;
+            sched_param sp{};
+            sp.sched_priority = std::clamp(80, pmin, ceiling);
+            (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+        }
 #endif
     }
 
@@ -420,10 +439,16 @@ private:
     void execute_task(const OctulipTask& task, uint32_t worker_id) {
         struct InFlightGuard {
             std::atomic<uint64_t>& counter;
+            explicit InFlightGuard(std::atomic<uint64_t>& c) noexcept : counter(c) {}
+            InFlightGuard(const InFlightGuard&) = delete;
+            InFlightGuard& operator=(const InFlightGuard&) = delete;
+            InFlightGuard(InFlightGuard&&) = delete;
+            InFlightGuard& operator=(InFlightGuard&&) = delete;
             ~InFlightGuard() noexcept {
                 counter.fetch_sub(1, std::memory_order_release);
             }
-        } guard{in_flight_};
+        };
+        const InFlightGuard guard{in_flight_};
 
         OCTULIP_PROFILE_SCOPE("ExecuteTask");
         if (task.fn) {
@@ -435,7 +460,10 @@ private:
     std::vector<std::unique_ptr<ChaseLevDeque>> deques_;
     std::vector<std::unique_ptr<Inbox>> inboxes_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> started_{false};
     std::atomic<uint32_t> next_worker_{0};
+    const bool     pow2_workers_;
+    const uint32_t worker_mask_;
 
     bool       pin_cores_;
     IdlePolicy idle_policy_;

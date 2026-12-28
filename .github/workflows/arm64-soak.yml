@@ -55,10 +55,10 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "*arm64*" -o -name "*aarch64*" \) | head -n 1 || true)
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "*arm64*" -o -name "*aarch64*" \) -print -quit)
           if [ -n "$DUCKDB_DIR" ]; then
-            sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/ || true
-            sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/ || true
+            sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/
+            sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/
             sudo ldconfig
           else
             echo "DuckDB arm64 shared libs not found"

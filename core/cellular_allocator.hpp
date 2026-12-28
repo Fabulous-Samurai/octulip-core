@@ -92,27 +92,32 @@ public:
         std::vector<uint8_t>& wb = write_bank();
         try {
             wb.resize(new_capacity_bytes);
+            set_write_size(new_capacity_bytes);
             wb.shrink_to_fit();
         } catch (...) {
             return false;
         }
-        set_write_size(new_capacity_bytes);
         return true;
     }
 
     // Yazma hedefi bankadan tahsis — sınır O BANKIN kendi fiziksel boyutu.
     [[nodiscard]] void* allocate(size_t size) noexcept {
+        const auto advance_offset = [](size_t offset) noexcept -> size_t {
+            constexpr size_t kAlignMask = 63;
+            return (offset > (~size_t{0}) - kAlignMask)
+                ? (~size_t{0})
+                : ((offset + kAlignMask) & ~kAlignMask);
+        };
+
         if (is_bank_a_active_.load(std::memory_order_relaxed)) {
-            if (offset_b_ + size > size_b_) return nullptr;   // FIX: size_b_
-            void* ptr = &bank_b_[offset_b_];
-            offset_b_ += size;
-            offset_b_ = (offset_b_ + 63) & ~size_t(63);
+            if (offset_b_ > size_b_ || size > (size_b_ - offset_b_)) return nullptr;
+            void* ptr = bank_b_.data() + offset_b_;
+            offset_b_ = advance_offset(offset_b_ + size);
             return ptr;
         } else {
-            if (offset_a_ + size > size_a_) return nullptr;   // FIX: size_a_
-            void* ptr = &bank_a_[offset_a_];
-            offset_a_ += size;
-            offset_a_ = (offset_a_ + 63) & ~size_t(63);
+            if (offset_a_ > size_a_ || size > (size_a_ - offset_a_)) return nullptr;
+            void* ptr = bank_a_.data() + offset_a_;
+            offset_a_ = advance_offset(offset_a_ + size);
             return ptr;
         }
     }

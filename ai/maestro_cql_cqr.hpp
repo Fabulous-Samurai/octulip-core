@@ -44,12 +44,16 @@ class MaestroCqlCqr {
     public:
     static constexpr size_t kFeatures   = 4;   // [bias, ram_util, load_norm, prev_lat_norm]
     static constexpr size_t kCalibCap   = 128; // Son N kalibrasyon artigi (finite-sample CQR)
+    static constexpr uint8_t kNoExpert  = 0xFFu;
 
     explicit MaestroCqlCqr(float cql_alpha = 0.5f,
                            float gamma = 0.90f,
                            float lr = 0.05f,
                            float target_alpha = 0.10f) noexcept
-    : cql_alpha_(cql_alpha), gamma_(gamma), lr_(lr), target_alpha_(target_alpha) {
+    : cql_alpha_(std::clamp(cql_alpha, 0.0f, 1.0f)),
+      gamma_(gamma),
+      lr_(lr),
+      target_alpha_(std::clamp(target_alpha, 0.0f, 1.0f)) {
         reset();
     }
 
@@ -99,19 +103,21 @@ class MaestroCqlCqr {
         dec.budget_violated = (hi_us > wcet_budget_us);
 
         float best_score = -1e30f;
-        uint8_t best_e = 0;
+        uint8_t best_e = kNoExpert;
+        bool found = false;
         for (uint8_t e = 0; e < core::POOL_COUNT; ++e) {
             if (isolated_mask & (1u << e)) continue;
             // CQL muhafazakar belirsizlik cezasi: az ziyaret edilen kola ceza
             const float novelty_pen = cql_alpha_ / std::sqrt(1.0f + static_cast<float>(visit_counts_[e]));
             const float score = q_value(e, ctx) - novelty_pen;
-            if (score > best_score) {
+            if (!found || score > best_score) {
                 best_score = score;
                 best_e = e;
+                found = true;
             }
         }
-        dec.best_expert = best_e;
-        dec.cql_q_value = best_score;
+        dec.best_expert = found ? best_e : kNoExpert;
+        dec.cql_q_value = found ? best_score : -1e30f;
         return dec;
     }
 
@@ -193,10 +199,13 @@ class MaestroCqlCqr {
         for (size_t i = 0; i < calib_count_; ++i) sorted[i] = calib_scores_[i];
         std::sort(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(calib_count_));
 
-        const double q_level = std::min(1.0,
-                                        (1.0 - static_cast<double>(target_alpha_)) * (1.0 + 1.0 / static_cast<double>(calib_count_)));
-        const size_t idx = std::min(calib_count_ - 1,
-                                    static_cast<size_t>(std::ceil(q_level * static_cast<double>(calib_count_))) - 1);
+        const double q_level = std::clamp(
+            (1.0 - static_cast<double>(target_alpha_)) *
+                (1.0 + 1.0 / static_cast<double>(calib_count_)),
+            0.0, 1.0);
+        const auto ord = static_cast<size_t>(
+            std::ceil(q_level * static_cast<double>(calib_count_)));
+        const size_t idx = (ord == 0) ? 0 : std::min(calib_count_ - 1, ord - 1);
         conformal_q_ = sorted[idx];
     }
 

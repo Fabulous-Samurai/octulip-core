@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "${{ matrix.duckdb_pattern }}" -o -name "*aarch64*" \) | head -n 1 || true)
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "${{ matrix.duckdb_pattern }}" -o -name "*aarch64*" \) -print -quit)
           if [ -n "$DUCKDB_DIR" ]; then
             sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/ || true
             sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/ || true
@@ -81,7 +81,7 @@ jobs:
           tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: release-linux-${{ matrix.arch }}
           path: dist/*.tar.gz
@@ -139,7 +139,7 @@ jobs:
           (cd dist && zip -r "${PKG}.zip" "${PKG}")
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: release-windows-x86_64
           path: dist/*.zip
@@ -152,20 +152,28 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     steps:
       - name: Download all release artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
       - name: Generate SHA256 checksums
+        shell: bash
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           cd release-assets
           ls -la
-          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          files=(*.tar.gz *.zip)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "ERROR: No release archives found to checksum" >&2
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           name: "Octulip ${{ github.event.inputs.tag || github.ref_name }}"

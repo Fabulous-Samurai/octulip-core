@@ -1,12 +1,9 @@
 # Octulip Core
 
-[![Octulip CI](https://github.com/Fabulous-Samurai/octulip-core/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Fabulous-Samurai/octulip-core/actions/workflows/ci.yml)
+[![Octulip CI](https://github.com/Fabulous-Samurai/octulip/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Fabulous-Samurai/octulip/actions/workflows/ci.yml)
 [![C++26](https://img.shields.io/badge/C%2B%2B-26-blue.svg)](#quick-start-c--coreruntimeengine--c-api)
 [![Sanitizers](https://img.shields.io/badge/sanitizers-ASan%20%7C%20UBSan%20%7C%20TSan-brightgreen.svg)](#cross-platform-sanitizer-matrix)
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=Fabulous-Samurai_octulip-core&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=Fabulous-Samurai_octulip-core)
-[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=Fabulous-Samurai_octulip-core&metric=coverage)](https://sonarcloud.io/summary/new_code?id=Fabulous-Samurai_octulip-core)
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
-
 **Sub-microsecond deterministic latency. Model-checker-verified concurrency. One library: memory supervisor + work-stealing + ECS + zero-stall DuckDB telemetry + HFT LOB & Flight Telemetry.**
 
 Octulip is a niche systems core, userspace runtime supervisor, and deterministic execution engine built on modern **C++26**, targeting sub-microsecond tail latency and OS-isolated throughput. Designed for **Autonomous Robotics / HIL Simulation, Real-Time DSP, Game Engines, HFT, and Edge-AI Runtimes**.
@@ -37,10 +34,10 @@ Octulip resolves this in userspace by folding the flat memory plane along the `+
 
 1. **Euclidean Overlap $\rightarrow$ Zero-Copy `PetalSwap`:** Where flat memory regions would otherwise collide in a 2D linear layout, their boundaries are lifted into atomic **pointer-swaps** across `alignas(64)` L1-isolated banks—turning spatial copying into an $\mathcal{O}(1)$ dimensional handoff (`22.7 ns` p50).
 2. **Curved Pendentives $\rightarrow$ Tulip Petals (`PetalSlabView<T>`):** Bending three spherical triangles inward along the `+z` axis forms a **Tulip** petal geometry, packing fixed-size POD payloads into 16 KB slabs at **99.61%** utilization with zero heap fragmentation.
-3. **Closed Dome $\rightarrow$ Octahedral `AtomicOrbitModel`:** 8 pools occupy the 8 faces of a regular octahedron, inducing the dual **3-regular cubical adjacency graph $Q_3$** ($|V|=8, \Delta=3, D=3$)—bounding cross-core coherence invalidations locally while guaranteeing formally verified liveness (`AtomicOrbitModel_Full.tla`).
+3. **Closed Dome $\rightarrow$ Octahedral `AtomicOrbitModel`:** Interlocking 8 folded Tulip pools by their vertices closes the surface into a **3-regular octahedral graph** ($\deg(v) = 3$, diameter $D = 3$) whose pool centroids lie on a uniform sphere—bounding cross-core coherence invalidations locally while guaranteeing formally verified liveness (`AtomicOrbitModel_Full.tla`).
 
 > [!NOTE]
-> **Etymology & Topological Origin (`Octahedral` + `Tulip`):** Inspired by architectural **spherical pendentives** (*pandantif*)—which smoothly transition square structural loads into a circular dome—Octulip folds flat Euclidean RAM contention along a virtual `+z` axis. Overlapping linear regions become zero-copy **pointer-swaps** (`PetalSwap`), curved triangular segments form **Tulip** slabs (`PetalSlabView`), and placing 8 pools on the 8 faces of a regular octahedron induces the dual **3-regular cubical adjacency graph $Q_3$** ($|V|=8, \Delta=3, D=3$) modeled by **`AtomicOrbitModel`**.
+> **Etymology & Topological Origin (`Octahedral` + `Tulip`):** Inspired by architectural **spherical pendentives** (*pandantif*)—which smoothly transition square structural loads into a circular dome—Octulip folds flat Euclidean RAM contention along a virtual `+z` axis. Overlapping linear regions become zero-copy **pointer-swaps** (`PetalSwap`), curved triangular segments form **Tulip** slabs (`PetalSlabView`), and interlocking 8 pools at their vertices yields a closed **3-regular octahedral graph** whose centroids form the formally verified **`AtomicOrbitModel`**.
 
 ---
 
@@ -56,6 +53,8 @@ General-purpose allocators like `mimalloc`, `jemalloc`, and `tcmalloc` provide t
 ### Non-Goals
 Octulip is **not** a general-purpose `malloc` replacement. It does not compete on arbitrary-size, unpredictable-lifetime heap fragmentation workloads.
 
+### Early Access Evaluation
+I am offering **14-day evaluation licenses** for the commercial extensions (`octulip-robotics`, `octulip-hft`, `octulip-ai`) to the first **100 engineers/teams** who reach out via email with their target use case and platform (CPU/OS).
 
 ---
 
@@ -131,6 +130,20 @@ Evaluated with `OctulipLobT<bool UseBitmap2L>` (`Linear` default vs. 2-level 64-
 | **Engine throughput (uninstrumented, 1M tasks)** | — | — | **9.87–9.95 M tasks/s**, 0 lost / 0 duplicated |
 | **Highway `NormalizeVec3SOA` (1M entities)** | — | — | **1,806 M entity/s** (0.55 ns/entity) |
 
+### 4b. Core v2.4.0 A/B Micro-Optimization Benchmarks (Adopted Changes)
+
+Measured on Windows 11 bare-metal (`clang++ -std=c++26 -O3 -maes -mpclmul -mavx2 -mfma`, two independent runs):
+
+| Optimization | Baseline | Optimized | Measured Gain | Adopted? |
+| :--- | :--- | :--- | :--- | :---: |
+| **`Seqlock<OctulipTelemetrySnapshot>` (56B) Single-Line 64B Layout** (`1W-2R`) | `128B` split lines: `W=136.6–143.6 M/s`, `R_ok=3.29–3.72 M/s`, `retry=90.3–92.0%` | `64B` single line: `W=170.3–175.9 M/s`, `R_ok=34.23–51.94 M/s`, `retry=24.8–35.9%` | **10.4–14.0×** reader throughput, **+18.5–28.8%** writer throughput | ✅ (`sizeof(T) <= 56`) |
+| **`WorkStealingRuntime` Power-of-2 Bitmask Dispatch** (`n=8`, 200M iters) | `idx % n`: `5.24–6.62 ns/op` | `ticket & mask`: `1.12–1.29 ns/op` (`n=6`: `0.98–0.99×`) | **4.69–5.13×** faster | ✅ |
+| **`BoundedMpmcRing<OctulipTask>::Cell` `alignas(64)` Padding** (2M items, Run 2) | `32B` cell: `1P/1C 75.4`, `2P/2C 10.9`, `4P/4C 8.6 M/s` | `64B` cell: `1P/1C 112.8`, `2P/2C 14.8`, `4P/4C 12.5 M/s` | **1.37–1.50×** across contention levels (Run 1 `2P/2C`: `2.11×`) | ✅ |
+| **`Q3` Hypercube XOR Neighbor Lookup** (`p ^ (1 << e)`, 200M iters) | Table `OCTAHEDRAL_ADJACENCY`: `3.22–3.24 ns/op` | XOR: `2.65–2.69 ns/op` (exact same neighbor set) | **17.0–17.5%** faster | ✅ |
+
+> [!NOTE]
+> Uncontended single-thread `Seqlock` cost shifted slightly (`pub 1.00–1.11 → 1.35–2.01 ns`, `rd 0.60–0.75 → 1.17–1.75 ns`), while cross-core `1W-2R` contention improved by an order of magnitude due to single-cache-line coherence transfer. All four optimizations passed Windows GTest (`TieredMemory`, `WorkStealing`, `CoverageGaps`, `sprint2_supervisor_tests`) and Debian WSL2 Clang `TSan` with zero races and zero torn reads.
+
 ### 5. Zero-Overhead Tracy Profiler E2E & Windows Userspace Max-Perf
 
 > [!IMPORTANT]
@@ -150,12 +163,12 @@ Evaluated with `examples/octulip_tracy_e2e_demo.cpp` across two isolated threads
 
 ```powershell
 # Build with Tracy enabled (on-demand, localhost-only)
-cmake -S . -B build-tracy -DCMAKE_BUILD_TYPE=Release -DOCTULIP_ENABLE_TRACY=ON
-cmake --build build-tracy --target octulip_tracy_e2e_demo -j
+cmake -S . -B build-tracy -DCMAKE_BUILD_TYPE=Release -DOCTULIP_ENABLE_TRACY=ON -DFETCHCONTENT_SOURCE_DIR_TRACY="C:/octulip/tools/tracy-src/tracy-0.11.1"
+cmake --build build-tracy --target octulip_tracy_e2e_demo -j2
 
-# Run (connect Tracy profiler to 127.0.0.1 first)
-./build-tracy/octulip_tracy_e2e_demo --frames=2000 --warmup-frames=200 --delay-ms=0 --spin-us=50
-tracy-csvexport trace.tracy > traces/octulip_zones_maxperf.csv
+# Run (connect tracy-profiler.exe to 127.0.0.1 first)
+.\build-tracy\octulip_tracy_e2e_demo.exe --frames=2000 --warmup-frames=200 --delay-ms=0 --spin-us=50
+.\tools\tracy\tracy-csvexport.exe C:\octulip\tools\trace.tracy > C:\octulip\traces\octulip_zones_maxperf.csv
 ```
 
 </details>
@@ -204,12 +217,38 @@ tracy-csvexport trace.tracy > traces/octulip_zones_maxperf.csv
 
 | Edition / Layer | Included Modules | Target Use Case |
 | :--- | :--- | :--- |
-| **Octulip Core (Open-Source)** | `PinnedMemoryArena`, `OctahedralMemorySupervisor` (TMA), `PetalSlabView<T>`, `ColdArena`/`BufferShieldArena`/`FrozenArena`, Lock-Free MPMC/SPSC Rings, Work-Stealing Runtime, `SentinelTCell`, TLA+ Specs | Deterministic C++26 memory & concurrency backbone |
+| **Octulip Core (Open-Source)** | `PinnedMemoryArena`, `OctahedralMemorySupervisor` (TMA), `PetalSlabView<T>`, `ColdArena`/`BufferShieldArena`/`FrozenArena`, Lock-Free MPMC/SPSC Rings, Work-Stealing Runtime, `SentinelTCell`, Cross-Process `ShmArena`/`ShmSeqlockChannel`/`ShmSpscChannel` (`include/ipc/`), `Octulip::octulip_core` CMake target, TLA+ & Lean 4 Specs | Deterministic C++26 memory, IPC & concurrency backbone |
 | **Octulip Extensions / Pro** | `octulip-ext-flight-telemetry` (`FlightRecorder` + `CrashDumper`), Cold-Core `LinUcbBandit`, DuckDB Zero-Stall Flight Recorder SQL SDK, `OctulipLobT<true>` (`Bitmap2L` sparse policy) | Always-on production flight recorder, HIL stress-testing, HFT & Edge-AI |
 
 ---
 
 ## Formal Verification & Cross-Platform Sanitizer Validation
+
+### GitHub Actions CI/CD & ARM64 Weak-Memory Soak Matrix
+
+Continuous validation runs on GitHub Actions (`.github/workflows/ci.yml` on every push/PR + `.github/workflows/arm64-soak.yml` via `workflow_dispatch`):
+
+| Workflow / Job | Runner / Toolchain | Scope | Status / Result |
+| :--- | :--- | :--- | :---: |
+| `Linux (ASan+UBSan)` | `ubuntu-latest` (Clang) | Full `ctest -LE wcet` (`detect_leaks=1`, `halt_on_error=1`) | ✅ PASS (`ci.yml`) |
+| `Linux (TSan)` | `ubuntu-latest` (Clang) | Full `ctest -LE wcet` (`second_deadlock_stack=1`) | ✅ PASS (`ci.yml`) |
+| `Linux ARM64 (FlightTelemetry OFF/ON)` | `ubuntu-24.04-arm` (Clang, Release) | Full `ctest -LE wcet` matrix on native `aarch64` | ✅ PASS (`ci.yml`) |
+| `TLA+ / TLC2 Model Checking` | `ubuntu-latest` (OpenJDK + `tla2tools.jar`) | All 6 positive models (`exit 0`) + `ChaseLevBuggy` negative control (`exit 12`) | ✅ Automated (`ci.yml`) |
+| `SonarCloud` | `ubuntu-latest` (Clang + LLVM cov) | Branch coverage (`llvm-cov`) + static analysis | ✅ PASS (`ci.yml`) |
+| **ARM64 Soak (`Release-O3`, `30s/stage`)** | `ubuntu-24.04-arm` (ARM **Neoverse-N2**, 2 vCPU) | `soak_arm64_weak_memory` ([run `52257540737`](https://github.com/Fabulous-Samurai/octulip/actions/runs/52257540737), commit `a18c465f`) | ✅ **4/4 PASS** |
+| **ARM64 Soak (`TSan`, `15s/stage`)** | `ubuntu-24.04-arm` (ARM **Neoverse-N2**, 2 vCPU) | `soak_arm64_weak_memory` ([run `52257540737`](https://github.com/Fabulous-Samurai/octulip/actions/runs/52257540737), commit `a18c465f`) | ✅ **4/4 PASS** (0 races) |
+
+**ARM64 Weak-Memory Soak Breakdown (Run `52257540737`, post-fix `a18c465f`):**
+
+| Stage | ARM `Neoverse-N2` `Release-O3` (`30s`) | ARM `Neoverse-N2` `TSan` (`15s`) |
+| :--- | :--- | :--- |
+| `Seqlock<Payload64>` (1W-3R) | 740.6M writes (`24.69 M/s`), 177.5M reads (0 torn) | 7.61M writes, 12.94M reads (0 races) |
+| `SpscRing<TelemetrySample>` (1P-1C) | 289.7M msgs (`9.64 M/s`, 0 corrupt) | 16.38M msgs (0 races) |
+| `ReorderBuffer<64>` (3P-1C) | 113 waves / 462,848 commits (0 out-of-order) | 37 waves / 151,552 commits (0 races) |
+| `WorkStealingRuntime` (2P-4W) | 4,374 waves / 17.92M tasks, 7.10M steals, **`premature_wait_idle=0`** | 1,214 waves / 4.97M tasks, 1.05M steals, **`premature_wait_idle=0`** |
+
+> [!TIP]
+> **Real bug caught & fixed by the ARM64 soak:** Run [`52256476003`](https://github.com/Fabulous-Samurai/octulip/actions/runs/52256476003) exposed premature quiescence in `WorkStealingRuntime::wait_idle()` (`790/5,065` waves on Neoverse-V3 `Release-O3`, `279/1,277` on Neoverse-N2 `TSan`, `2/4,433` on x86-64). Adding an `in_flight_` counter (`submit()` `fetch_add(relaxed)` → `execute_task()` RAII `fetch_sub(release)` → `wait_idle()` `load(acquire) == 0`) plus `seq_cst` fence and atomic `Cell` fields in `ChaseLevDeque::steal()` (`a18c465f`) reduced `premature_wait_idle` to **`0`** across both ARM64 configurations.
 
 ### Cross-Platform Sanitizer Matrix (`TieredMemory` + `FlightTelemetry`)
 
@@ -220,22 +259,35 @@ Global `operator new` / `operator delete` 0-alloc test hooks are guarded with `#
 | Windows (`ctest`, sanitizers off, 0-alloc active) | 5/5 PASS | 5/5 PASS | 0.04 s | 0 | ✅ clean |
 | WSL2 Debian Clang 19.1.7 `ASan+UBSan` (strict, no flags) | 5/5 PASS | 5/5 PASS | 6 ms | 0 | ✅ 0 errors / 0 UB |
 | WSL2 Debian Clang 19.1.7 `TSan` (`-fsanitize=thread`) | 5/5 PASS | 5/5 PASS | 7 ms | 0 | ✅ 0 data races |
-| GitHub Actions Linux `x86-64` (`ASan+UBSan`) | Full suite | — | CI | 0 | ✅ green |
-| GitHub Actions Linux `x86-64` (`TSan`) | Full suite | — | CI | 0 | ✅ green |
-| GitHub Actions Linux `aarch64` (`ARM64`) | Full suite | — | CI | 0 | ✅ green |
-| SonarCloud (`octulip-core`) | `94.8%` cov | `0.0%` dup | CI | — | ✅ A/A/A Quality Gate |
 
-### TLA+ / TLC2 Model Checking (`specs/`)
+### TLA+ / TLC2 Model Checking (`specs/` — automated in `ci.yml`)
 
-| Model | Verified Contract | States / Depth | Result |
+| Model | Verified Contract | States / Distinct / Depth | Result |
 | :--- | :--- | ---: | :---: |
-| `OctulipSupervisor` | `PhaseValid`, `ReaderFreezesBank`, `Backpressure` | Exhaustive BFS | ✅ clean |
-| `OctulipProtocol` | `InOrderDelivery`, `DeliveryIsPrefix`, `WindowBound` | Exhaustive BFS | ✅ clean |
-| `FractalPingPong` | `Capacity`, `NoOverRead`, `InactiveClean` | Exhaustive BFS | ✅ clean |
-| `AtomicOrbitModel_Full` | **Safety:** `UniquePetalOwnership`, `NoBlindIsolation`<br>**Liveness (`WF_vars`):** `MitosisCleansPoison` (3 branches) | 46,297 states<br>(10,800 distinct, d=26) | ✅ clean |
-| `HannibalBarca` | `Isolation` + `EventuallyHeals` (liveness) | Exhaustive BFS | ✅ clean |
-| `ChaseLevDeque` (post-fix) | `UniqueHandover` | Exhaustive BFS | ✅ clean |
-| `ChaseLevBuggy` (deliberately broken) | `UniqueHandover` VIOLATED | Counterexample | ❌ caught |
+| `OctulipSupervisor` | `PhaseValid`, `ReaderFreezesBank`, `Backpressure` | 6,049 / 1,764 / d=33 | ✅ clean (`exit 0`) |
+| `OctulipProtocol` | `InOrderDelivery`, `DeliveryIsPrefix`, `WindowBound` | 2,355 / 853 / d=11 | ✅ clean (`exit 0`) |
+| `FractalPingPong` | `Capacity`, `NoOverRead`, `InactiveClean` | 152,800 / 29,791 / d=30 | ✅ clean (`exit 0`) |
+| `AtomicOrbitModel` | `UniquePetalOwnership`, `NoBlindIsolation` | 4,321 / 900 / d=13 | ✅ clean (`exit 0`) |
+| `HannibalBarca` | `Isolation` + `EventuallyHeals` (liveness) | 45 / 12 / d=5 | ✅ clean (`exit 0`) |
+| `ChaseLevDeque` (post-fix) | `UniqueHandover` | 1,597 / 928 / d=7 | ✅ clean (`exit 0`) |
+| `ChaseLevBuggy` (negative control) | `UniqueHandover` VIOLATED | 25 / 13 / d=5 | ❌ caught (`exit 12`, CI `52258684740`) |
+
+### Lean 4 Machine-Checked Core Proofs (`verify/lean4/` — Lean `v4.37.1`, `0 sorry`)
+
+Pure Lean 4 stdlib proofs (zero external dependencies, zero `sorry` / `axiom` / `admit`), built with `lake build` (`23/23` jobs clean; automated in `.github/workflows/ci.yml`):
+
+| Module | Theorems | Verified Core Property |
+| :--- | ---: | :--- |
+| `OctulipCore/Topology.lean` | 6 | $Q_3$ octahedral symmetry, irreflexivity, 3-regularity, XOR isomorphism, diameter $\le 3$, $\le 9$ CAS probes |
+| `OctulipCore/Supervisor.lean` | 5 | Pointer-owned commit safety, no concurrent write/read, constructive counterexample for pool-only commit |
+| `OctulipCore/TieredMemory.lean` | 3 | `PagedBumpArena` conservation + shield reset safety, `FrozenArena` `kReclaimingBit` zero-UAF invariant |
+| `OctulipCore/ReorderBuffer.lean` | 3 | Post-CAS stale rejection, stale-slot eviction (no livelock), gap-free in-order prefix preservation |
+| `OctulipCore/SpscTheorem.lean` | 3 | Theorem 3.3 `spsc_zero_drop`, exact conservation (`persisted + dropped = prod`), `K=64 / K_min=32` |
+| `OctulipCore/ChaseLev.lean` | 5 | `push`/`steal` invariants, fixed last-element `pop()` win/lose CAS (`UniqueHandover`), buggy phantom-slot counterexample |
+| `OctulipCore/Seqlock.lean` | 4 | Even/odd version monotonicity, odd rejection, zero torn reads across all 7 words (56B `OctulipTelemetrySnapshot`) |
+| `OctulipCore/HardenedCodec.lean` | 5 | Per-block counter injectivity, `128→64` XOR fold sensitivity (closes `byte 40` blind spot), `flags |= 0x01u` preservation |
+| `OctulipCore/ShmIpc.lean` | 4 | `ShmHeader` `layoutHash` & `ready` validation, slot offset bounds, SPSC ring occupancy invariants |
+| **Total** | **38** | **All 9 modules verified (`0` errors, `0` warnings, `0` `sorry`/`axiom`)** |
 
 ### Industrial Validation Suite (`tests/test_octulip_industrial_suite.cpp`)
 
@@ -258,6 +310,8 @@ void my_task(void* arg, uint32_t worker_id) {
 }
 
 int main() {
+    if (!octulip_verify_license("<YOUR-LICENSE-KEY>")) return 1;
+
     OctulipCoreEngineConfig cfg{};
     cfg.initial_slab_banks_per_pool = 16;
     cfg.enable_crash_protection     = 1;
@@ -282,23 +336,29 @@ int main() {
 }
 ```
 
-### CMake `FetchContent` Quick Start
+> [!NOTE]
+> The built-in test key is only for test builds (`BUILD_TESTING=ON`). Release builds (`BUILD_TESTING=OFF`) reject it. Use your own license key in release builds.
 
-When consumed as a subproject (`PROJECT_IS_TOP_LEVEL == FALSE`), tests, benchmarks, and examples default to `OFF` automatically:
+### Unified Hub Quick Start (`octulip_hub.exe`)
 
-```cmake
-include(FetchContent)
-FetchContent_Declare(
-  octulip_core
-  GIT_REPOSITORY https://github.com/Fabulous-Samurai/octulip-core.git
-  GIT_TAG v2.4.0
-  GIT_SHALLOW TRUE
-)
-FetchContent_MakeAvailable(octulip_core)
-target_link_libraries(my_app PRIVATE octulip::core)
+For a single entry point covering targets, tests, telemetry runs, 3D/IDE server, and offline flight-dump exports without touching `octulip-core` hot-path or WCET gates:
+
+```powershell
+# Build the hub executable
+cmake -S . -B build
+cmake --build build --target octulip_hub
+
+# Inspect binary/script readiness, recent build/runs artifacts, and GenMC/CI assets
+.\build\octulip_hub.exe status
+
+# Run CTest excluding WCET gates (pass --all to include WCET)
+.\build\octulip_hub.exe tests
+
+# Launch registered tools or inspect A/B runner options
+.\build\octulip_hub.exe run ide-server
+.\build\octulip_hub.exe run dump-reader -- --input build-ext-telemetry/sample_flight_dump.bin --out-csv out.csv
+.\build\octulip_hub.exe ab-check
 ```
-
-A minimal standalone smoke test is provided in [`examples/minimal_fetchcontent/`](examples/minimal_fetchcontent/). Toggle `-DOCTULIP_ENABLE_DUCKDB=OFF` for pure-memory consumers without DuckDB.
 
 ---
 
@@ -317,24 +377,43 @@ ctest --test-dir build -j4 --output-on-failure
 .\build\benchmark_wcet.exe            # WCET harness (RDTSCP+LFENCE + DuckDB push_sample gate)
 .\build\octulip_showcase.exe          # Full-stack end-to-end showcase
 
-# Industry sector comparison, MuJoCo 4.1.0, and HFT LOB (Dense A/B + Sparse Bitmap2L):
+# Industry sector comparison & HFT LOB (live reproducible C++26 sources):
 cmake -B benchmarks/sector_branch/build -S benchmarks/sector_branch -DCMAKE_BUILD_TYPE=Release
 cmake --build benchmarks/sector_branch/build -j
-.\benchmarks\sector_branch\build\sector_bench.exe
-.\benchmarks\sector_branch\build\octulip_mujoco_bench.exe --steps=50000
+.\benchmarks\sector_branch\build\octulip_one_shot_bench.exe
 .\benchmarks\sector_branch\build\octulip_hft_lob_bench.exe
-.\benchmarks\sector_branch\build\octulip_sparse_lob_bench.exe
+# Note: Earlier v2.0.x/v2.3.0 tables for octulip_mujoco_bench and octulip_sparse_lob_bench are
+# historical archived snapshots; live MuJoCo 4.1.0 reproducibility is provided by:
+#   octulip_mujoco_race_server --headless (below).
 
-# Formal verification (TLC2):
-java -cp specs/tla2tools.jar tlc2.TLC -workers auto -config specs/AtomicOrbitModel_Full.cfg specs/AtomicOrbitModel_Full.tla
-java -cp specs/tla2tools.jar tlc2.TLC -config specs/ChaseLev.cfg specs/ChaseLevDeque.tla
+# Formal verification (TLC2 — run from specs/):
+cd specs
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config AtomicOrbitModel.cfg AtomicOrbitModel.tla
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -cleanup -config ChaseLev.cfg ChaseLevDeque.tla
+cd ..
+
+# Machine-checked Lean 4 core proofs (v4.37.1 — run from verify/lean4/):
+cd verify/lean4
+lake build
+cd ../..
+
+# Install layout smoke check (headers compile cleanly; license_manager.hpp excluded):
+cmake --install build --prefix ./_install_check
+
+# Cross-platform pure C++26 MuJoCo 4.1.0 3-stack headless benchmark (SLALOM=0, DELIVERY=1, STORM=2, SPIRAL=3):
+.\benchmarks\sector_branch\build\octulip_mujoco_race_server.exe --headless --steps=10000 --scenario=0 --csv=slalom.csv
+.\benchmarks\sector_branch\build\octulip_mujoco_race_server.exe --headless --steps=10000 --scenario=2 --csv=storm.csv
+
+# ARM64 / weak-memory soak suite (also runs via .github/workflows/arm64-soak.yml):
+cmake --build build --target soak_arm64_weak_memory --parallel
+./build/soak_arm64_weak_memory --seconds=30
 ```
 
 ---
 
 ## Known Limitations / Threats to Validity
 
-* **x86-64 TSO vs. ARM64:** Native Linux `aarch64` (`ARM64`) builds and tests now run green in GitHub Actions CI alongside `x86-64` Clang `ASan+UBSan` and `TSan`, exercising explicit `release`/`acquire` ordering across both architectures. Multi-hour bare-metal ARM64 hardware soak testing (e.g., Cortex-A72/A76 under `PREEMPT_RT`) remains ongoing work.
+* **x86-64 TSO vs. ARM64 & `PREEMPT_RT`:** Weak-memory correctness is now hardware-validated in GitHub Actions on `ubuntu-24.04-arm` (ARM Neoverse-V3 / Neoverse-N2, `Release-O3` + `TSan` soak via `.github/workflows/arm64-soak.yml`, plus native `FlightTelemetry ON/OFF` test matrices in `ci.yml`). Bare-metal `PREEMPT_RT` Linux and non-virtualized ARM64 multi-socket/long-run tail-latency measurements remain future hardware targets.
 * **WSL2 + TSan vs. Bare-Metal:** Sanitizer validation runs under WSL2 Debian (Clang 19.1.7, `ASan+UBSan`/`TSan`), while latency figures come from Windows bare-metal runs. WSL2 virtualization and scheduling can mask or shift timing-sensitive races, so sanitizer cleanliness is not a substitute for bare-metal Linux/ARM64 stress testing.
 * **Benchmark Scope:** Numbers are single-machine, microbenchmark-scale results (Intel Arrow Lake-U, 1M–200K iterations, synthetic plus MuJoCo workloads) and should not be generalized to other CPUs, OS schedulers, or production tail distributions.
 
@@ -342,9 +421,8 @@ java -cp specs/tla2tools.jar tlc2.TLC -config specs/ChaseLev.cfg specs/ChaseLevD
 
 ## Future Work & Roadmap
 
-* **Multi-Process Shared-Memory (`SHM`) TMA Petals:** POSIX/Win32 offset-pointer petal pools for zero-copy IPC across isolated processes.
-* **Zero-Copy `ROS 2` Transport Adapter:** `rclcpp::LoanedMessage` / `rmw` bridge for deterministic robotics control loops.
-* **Bare-Metal ARM64 `PREEMPT_RT` HIL Validation:** Multi-hour hardware-in-the-loop latency soak testing on Cortex-A72/A76 targets.
+* **Automated CI & CMake Portability (v2.4.0):** GitHub Actions matrix running Windows + Linux (ASan/UBSan/TSan) automatically, and aligning `CMakeLists.txt` minimum version with Debian CMake 3.31.6.
+* **Security & ABI Hardening (v2.4.0):** Ed25519 v2 licensing hardening and `IGpuInterop` C-ABI contract.
 * **Next-Generation Hybrid Neuro-Symbolic Engine (Mamba-3 0.4B + RWKV-7 0.4B & CPN):** Constant-memory recurrent architecture orchestrated via Colored Petri Nets (CPN) for formal token-level routing and resource-safe execution over Octulip's zero-allocation arena.
 * **Heterogeneous Accelerator & TPU Offload:** Extending Octulip's zero-copy petal handoff and asynchronous ring topology to support TPU execution pipelines alongside host CPU/SIMD workers.
 
@@ -363,17 +441,10 @@ java -cp specs/tla2tools.jar tlc2.TLC -config specs/ChaseLev.cfg specs/ChaseLevD
 
 ## Technical Reports & Related Research
 
-* E. Sevil, *Octulip Core Technical Report (v2)*, Dept. of Computer Engineering, Eskişehir Osmangazi University (ESOGÜ CENG), 2026.
+* E. Sevil, *Octulip Core Technical Report (v2)*, Dept. of Computer Engineering, Eskişehir Osmangazi University (ESOGÜ CENG), 2026 — [`octulip_core_esogu_v2.pdf`](octulip_core_esogu_v2.pdf).
 * E. Sevil, *"Octulip Addendum: Cross-Platform Sanitizer Guard Cleanup and ASan / UBSan / TSan Verification Report"*, Technical Report (TR/EN), Dept. of Computer Engineering, Eskişehir Osmangazi University (ESOGÜ CENG), 2026.
 * E. Sevil, *"Octulip Addendum: Sparse LOB 2-Level Bitmap Benchmark, Full-Stack A/B Test, and CTest Decision Report"*, Technical Report (TR/EN), Dept. of Computer Engineering, ESOGÜ CENG, 2026.
 * E. Sevil, *"Octulip: Tail-Latency Benchmarking Against Industry Standards, Real MuJoCo 4.1.0 Closed-Loop Simulation Evaluation, and TLA+ Liveness Verification"*, Technical Report, Dept. of Computer Engineering, ESOGÜ CENG, 2026.
 * E. Sevil, *"Microarchitectural Optimization of Generalized Markov Algorithms on Hybrid x86-64 Architectures"*, Systems & Microarchitecture Study (Intel Arrow Lake-U, AVX2, VTune TMAM), Dept. of Computer Engineering, ESOGÜ CENG, 2026.
 
 **Academic References:** Mike Acton (Data-Oriented Design), Martin Thompson (LMAX Mechanical Sympathy), Sander Mertens (Flecs ECS), Chase & Lev (2005), D. Vyukov (bounded MPMC, 2011), Leslie Lamport (TLA+), Kurt Jensen (Colored Petri Nets), Dao et al. (Mamba), Peng et al. (RWKV-7), Li et al. (LinUCB, 2010).
-
----
-
-## License
-
-Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [`LICENSE`](LICENSE) for full terms.
-Alternative commercial licensing for proprietary closed-source deployments is available; see [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md).

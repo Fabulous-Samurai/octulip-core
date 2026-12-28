@@ -2,10 +2,12 @@
 
 #include "include/config.hpp"
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <vector>
 #include <thread>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 
@@ -83,6 +85,7 @@ public:
 class WorkStealingEngine {
 private:
     std::vector<std::unique_ptr<LockFreeDeque>> queues_;
+    std::array<std::mutex, NUM_WORKERS> dispatch_mutex_{};
     std::vector<std::thread> workers_;
     std::atomic<bool> active_{true};
     std::atomic<uint64_t> finished_tasks_{0};
@@ -99,7 +102,9 @@ private:
             }
 
             if (task) {
-                task->exec(task->bank_id, task->start_idx, task->count, task->user_data);
+                if (task->exec) {
+                    task->exec(task->bank_id, task->start_idx, task->count, task->user_data);
+                }
                 finished_tasks_.fetch_add(1, std::memory_order_relaxed);
             } else {
                 OCTULIP_CPU_PAUSE();
@@ -127,9 +132,11 @@ public:
     }
 
     bool dispatch(uint32_t bank_id, BankTask task) noexcept {
-        if (bank_id >= NUM_BANKS) return false;
+        if (bank_id >= NUM_BANKS || queues_.size() < NUM_WORKERS) return false;
         task.bank_id = bank_id;
-        return queues_[bank_id % NUM_WORKERS]->push(task);
+        const size_t queue_idx = bank_id % NUM_WORKERS;
+        std::lock_guard<std::mutex> lock(dispatch_mutex_[queue_idx]);
+        return queues_[queue_idx]->push(task);
     }
 
     uint64_t completed() const noexcept {

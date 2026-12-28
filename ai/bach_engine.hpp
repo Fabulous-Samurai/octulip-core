@@ -102,6 +102,71 @@ struct SymphonyHeader {
 static_assert(std::is_standard_layout_v<SymphonyHeader>);
 static_assert(std::is_trivially_copyable_v<SymphonyHeader>);
 
+// --- Guvenli aritmetik ve dosya basligi dogrulamasi ---
+// Model dosyalari guvenilmeyen girdi sayilir: tum boyutlar tasma kontrollu
+// hesaplanir ve dosya boyutuna karsi sinirlandirilir.
+[[nodiscard]] constexpr bool checked_mul_u64(uint64_t a, uint64_t b, uint64_t& out) noexcept {
+    if (a != 0 && b > UINT64_MAX / a) return false;
+    out = a * b;
+    return true;
+}
+
+[[nodiscard]] constexpr bool checked_add_u64(uint64_t a, uint64_t b, uint64_t& out) noexcept {
+    if (b > UINT64_MAX - a) return false;
+    out = a + b;
+    return true;
+}
+
+[[nodiscard]] constexpr bool validate_bach_config(const BachConfig& c) noexcept {
+    if (c.d_model == 0 || c.d_inner == 0 || c.ffn_hidden == 0 || c.vocab_size == 0 ||
+        c.n_layers == 0 || c.n_heads == 0 || c.d_state == 0 || c.n_experts == 0) {
+        return false;
+    }
+    if (c.n_layers > 512 || c.n_experts > core::POOL_COUNT || c.n_heads > 4096) return false;
+    if (c.d_model > 16384 || c.d_inner > 16384 || c.ffn_hidden > 32768 ||
+        c.d_state > 4096 || c.vocab_size > 4194304) {
+        return false;
+    }
+    if ((c.d_model % 32) != 0 || (c.d_inner % 32) != 0 || (c.ffn_hidden % 32) != 0) return false;
+    if (static_cast<uint64_t>(c.n_heads) * c.head_dim != c.d_model) return false;
+    if (c.top_k == 0 || c.top_k > c.n_experts) return false;
+    return true;
+}
+
+[[nodiscard]] inline bool bach_weight_counts(const BachConfig& c, uint64_t& q4_blocks,
+                                             uint64_t& f32_count) noexcept {
+    const uint64_t D = c.d_model, I = c.d_inner, S = c.d_state;
+    const uint64_t F = c.ffn_hidden, V = c.vocab_size, E = c.n_experts, L = c.n_layers;
+    auto madd = [](uint64_t& acc, uint64_t a, uint64_t b, uint64_t mult) noexcept -> bool {
+        uint64_t t = 0;
+        if (!checked_mul_u64(a, b, t)) return false;
+        if (!checked_mul_u64(t, mult, t)) return false;
+        return checked_add_u64(acc, t, acc);
+    };
+    uint64_t layer_q4 = 0;
+    if (!madd(layer_q4, D, D, 5) || !madd(layer_q4, I, D, 1) || !madd(layer_q4, I, I, 1) ||
+        !madd(layer_q4, S, I, 2) || !madd(layer_q4, D, I, 1) ||
+        !madd(layer_q4, E, D, 1) || !madd(layer_q4, E, F, 2 * D)) {
+        return false;
+    }
+    uint64_t total_q4 = 0, lm_head = 0, layer_f32 = 0, total_f32 = 0;
+    if (!madd(total_q4, L, layer_q4, 1) || !checked_mul_u64(V, D, lm_head) ||
+        !checked_add_u64(total_q4, lm_head / 32, total_q4)) {
+        return false;
+    }
+    if (!checked_add_u64(layer_f32, c.n_heads, layer_f32) || !madd(layer_f32, I, 1, 2) ||
+        !madd(layer_f32, D, 1, 3)) {
+        return false;
+    }
+    if (!checked_mul_u64(L, layer_f32, total_f32) || !checked_add_u64(total_f32, lm_head, total_f32) ||
+        !checked_add_u64(total_f32, D, total_f32)) {
+        return false;
+    }
+    q4_blocks = total_q4;
+    f32_count = total_f32;
+    return true;
+}
+
 // ============================================================================
 // Zero-Copy .symphony Bellek Esleme (Windows MapViewOfFile / Linux mmap)
 // ============================================================================
@@ -287,9 +352,9 @@ class BachEngine {
     : rt_(rt_engine), cfg_(cfg) {}
 
     [[nodiscard]] bool initialize_weights(uint32_t seed = 42) {
-        if ((cfg_.d_model % 32) != 0 || (cfg_.d_inner % 32) != 0 || (cfg_.ffn_hidden % 32) != 0) {
-            return false;
-        }
+        if (!validate_bach_config(cfg_)) return false;
+        uint64_t q4_total = 0, f32_total = 0;
+        if (!bach_weight_counts(cfg_, q4_total, f32_total)) return false;
         mapped_file_.close();
 
         const uint32_t D = cfg_.d_model;
@@ -298,16 +363,15 @@ class BachEngine {
         const uint32_t F = cfg_.ffn_hidden;
         const uint32_t V = cfg_.vocab_size;
 
-        // Tum Q4 blok sayisini ve float parametre sayisini hesapla
-        const size_t q4_per_layer =
-        (5ULL * D * D + I * D + I * I + 2ULL * S * I + D * I +
-         cfg_.n_experts * D + cfg_.n_experts * 2ULL * F * D) / 32;
-        const size_t q4_lm_head = (static_cast<size_t>(V) * D) / 32;
-        const size_t f32_per_layer = cfg_.n_heads + 2ULL * I + 3ULL * D;
-        const size_t f32_embed = static_cast<size_t>(V) * D + D; // embed + final_norm
-
-        owned_q4_.resize(cfg_.n_layers * q4_per_layer + q4_lm_head);
-        owned_f32_.resize(cfg_.n_layers * f32_per_layer + f32_embed);
+        // Tum Q4 blok sayisini ve float parametre sayisini hesapla (tasma kontrollu)
+        try {
+            owned_q4_.resize(static_cast<size_t>(q4_total));
+            owned_f32_.resize(static_cast<size_t>(f32_total));
+        } catch (...) {
+            owned_q4_.clear();
+            owned_f32_.clear();
+            return false;
+        }
 
         uint64_t rng = seed ? seed : 1ULL;
         auto next_w = [&](float scale) noexcept -> float {
@@ -407,6 +471,10 @@ class BachEngine {
             mapped_file_.close();
             return false;
         }
+        if (!validate_bach_config(hdr.cfg)) {
+            mapped_file_.close();
+            return false;
+        }
         cfg_ = hdr.cfg;
 
         const uint32_t D = cfg_.d_model;
@@ -415,17 +483,17 @@ class BachEngine {
         const uint32_t F = cfg_.ffn_hidden;
         const uint32_t V = cfg_.vocab_size;
 
-        const size_t q4_per_layer =
-        (5ULL * D * D + I * D + I * I + 2ULL * S * I + D * I +
-         cfg_.n_experts * D + cfg_.n_experts * 2ULL * F * D) / 32;
-        const size_t q4_lm_head = (static_cast<size_t>(V) * D) / 32;
-        const size_t total_q4 = cfg_.n_layers * q4_per_layer + q4_lm_head;
-        const size_t f32_per_layer = cfg_.n_heads + 2ULL * I + 3ULL * D;
-        const size_t total_f32 = cfg_.n_layers * f32_per_layer + static_cast<size_t>(V) * D + D;
-
-        const size_t expected_bytes =
-        sizeof(SymphonyHeader) + total_q4 * sizeof(Q4Block) + total_f32 * sizeof(float);
-        if (mapped_file_.size() < expected_bytes) {
+        uint64_t total_q4 = 0, total_f32 = 0;
+        if (!bach_weight_counts(cfg_, total_q4, total_f32) || hdr.total_q4_blocks != total_q4) {
+            mapped_file_.close();
+            return false;
+        }
+        uint64_t q4_bytes = 0, f32_bytes = 0, expected_bytes = 0;
+        if (!checked_mul_u64(total_q4, sizeof(Q4Block), q4_bytes) ||
+            !checked_mul_u64(total_f32, sizeof(float), f32_bytes) ||
+            !checked_add_u64(sizeof(SymphonyHeader), q4_bytes, expected_bytes) ||
+            !checked_add_u64(expected_bytes, f32_bytes, expected_bytes) ||
+            mapped_file_.size() < expected_bytes) {
             mapped_file_.close();
             return false;
         }
@@ -540,12 +608,14 @@ class BachEngine {
     [[nodiscard]] uint32_t sample_top_k(std::span<const float> logits,
                                         float temperature = 0.8f,
                                         uint32_t top_k = 8) noexcept {
+        if (logits.empty()) return 0;
         if (temperature <= 1e-4f || top_k <= 1) {
             return static_cast<uint32_t>(
                 std::max_element(logits.begin(), logits.end()) - logits.begin());
         }
 
-        const uint32_t k = std::min<uint32_t>(top_k, static_cast<uint32_t>(logits.size()));
+        const uint32_t k = std::min<uint32_t>(
+            32u, std::min<uint32_t>(top_k, static_cast<uint32_t>(logits.size())));
         std::array<std::pair<float, uint32_t>, 32> best{};
         for (uint32_t i = 0; i < k; ++i) best[i] = {-1e30f, 0};
 
@@ -597,7 +667,7 @@ class BachEngine {
 
     void parallel_q4_gemv(const Q4Block* W, const float* x, float* y,
                           uint32_t rows, uint32_t cols) noexcept {
-        const uint32_t nw = std::max(1u, rt_.work_runtime().get_stats().active_workers);
+        const uint32_t nw = std::min(std::max(1u, rt_.work_runtime().get_stats().active_workers), 64u);
         if (rows < 128 || nw <= 1) {
             hwy_q4_gemv_range(W, x, y, 0, rows, cols);
             return;
@@ -760,18 +830,25 @@ class BachEngine {
         const auto& lw   = layers_[layer_idx];
         const uint32_t D = cfg_.d_model;
         const uint32_t F = cfg_.ffn_hidden;
+        const uint32_t n_exp = std::min(cfg_.n_experts, static_cast<uint32_t>(core::POOL_COUNT));
+        if (n_exp == 0) return;
 
         rmsnorm_f32(scratch_x_.data(), lw.norm_moe.data(), scratch_norm_.data(), D);
-        hwy_q4_gemv_range(lw.router_w.data(), scratch_norm_.data(), scratch_router_.data(), 0, cfg_.n_experts, D);
+        hwy_q4_gemv_range(lw.router_w.data(), scratch_norm_.data(), scratch_router_.data(), 0, n_exp, D);
 
         std::array<float, core::POOL_COUNT> scores{};
-        for (uint32_t e = 0; e < core::POOL_COUNT; ++e) scores[e] = scratch_router_[e];
+        scores.fill(-1e30f);
+        for (uint32_t e = 0; e < n_exp; ++e) scores[e] = scratch_router_[e];
 
         const auto dec = maestro_.route_token(scores, last_step_us_);
-        const uint32_t e0 = dec.primary_expert;
-        const uint32_t e1 = dec.secondary_expert;
+        if (dec.active_count == 0) {
+            maestro_.complete_token(dec);
+            return;
+        }
+        const uint32_t e0 = std::min<uint32_t>(dec.primary_expert, n_exp - 1);
+        const uint32_t e1 = std::min<uint32_t>(dec.secondary_expert, n_exp - 1);
 
-        if (dec.active_count <= 1) {
+        if (dec.active_count <= 1 || n_exp <= 1 || e1 == e0) {
             ++expert_hits_[e0];
             parallel_q4_gemv(lw.expert_w1[e0].data(), scratch_norm_.data(), scratch_ffn_h_[0].data(), F, D);
             for (uint32_t i = 0; i < F; ++i) scratch_ffn_h_[0][i] = silu_f32(scratch_ffn_h_[0][i]);
