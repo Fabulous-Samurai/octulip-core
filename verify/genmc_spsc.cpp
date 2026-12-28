@@ -6,8 +6,6 @@
 #include <cstdint>
 #include <pthread.h>
 
-extern "C" void __VERIFIER_assume(int);
-
 template <std::size_t PayloadBytes>
 class SpscRing {
     static_assert(PayloadBytes % sizeof(uint64_t) == 0);
@@ -66,17 +64,18 @@ constexpr uint64_t kExpected[8] = {
 Ring64 ring;
 
 void* producer(void*) {
-    Payload64 value{};
+    Payload64 value;
     for (std::size_t i = 0; i < value.size(); ++i) value[i] = kExpected[i];
-    __VERIFIER_assume(ring.push(value));
+    assert(ring.push(value));
     return nullptr;
 }
 
 void* consumer(void*) {
-    Payload64 value{};
-    __VERIFIER_assume(ring.pop(value));
-    for (std::size_t i = 0; i < value.size(); ++i)
-        assert(value[i] == kExpected[i]);
+    Payload64 value;
+    if (ring.pop(value)) {
+        for (std::size_t i = 0; i < value.size(); ++i)
+            assert(value[i] == kExpected[i]);
+    }
     return nullptr;
 }
 

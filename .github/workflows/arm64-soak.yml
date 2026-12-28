@@ -1,0 +1,83 @@
+name: ARM64 Weak-Memory Soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds_per_stage:
+        description: "Duration in seconds for each soak stage (Release-O3)"
+        required: false
+        default: "30"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-soak-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  soak-arm64:
+    name: ARM64 Soak (${{ matrix.name }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Release-O3
+            build_dir: build-soak-release
+            cmake_flags: "-DCMAKE_BUILD_TYPE=Release"
+            seconds: "${{ inputs.seconds_per_stage || '30' }}"
+            tsan_options: ""
+          - name: TSan
+            build_dir: build-soak-tsan
+            cmake_flags: "-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer -g' -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=thread'"
+            seconds: "15"
+            tsan_options: "halt_on_error=1:second_deadlock_stack=1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Host architecture info
+        run: |
+          uname -a
+          lscpu | grep -E "Architecture|Model name|CPU\(s\)|Thread\(s\) per core|Core\(s\) per socket" || true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev curl
+
+      - name: Install DuckDB (arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
+          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "*arm64*" -o -name "*aarch64*" \) | head -n 1 || true)
+          if [ -n "$DUCKDB_DIR" ]; then
+            sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/ || true
+            sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/ || true
+            sudo ldconfig
+          else
+            echo "DuckDB arm64 shared libs not found"
+            exit 1
+          fi
+
+      - name: Configure
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B "${{ matrix.build_dir }}" -G Ninja \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DBUILD_TESTING=OFF \
+            ${{ matrix.cmake_flags }}
+
+      - name: Build soak_arm64_weak_memory
+        run: cmake --build "${{ matrix.build_dir }}" --target soak_arm64_weak_memory --parallel
+
+      - name: Run ARM64 Weak-Memory Soak
+        env:
+          TSAN_OPTIONS: "${{ matrix.tsan_options }}"
+        run: "./${{ matrix.build_dir }}/soak_arm64_weak_memory --seconds=${{ matrix.seconds }}"

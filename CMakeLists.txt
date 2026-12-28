@@ -506,6 +506,13 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rwkv7_engine.cpp")
 
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/soak_arm64_weak_memory.cpp")
+  find_package(Threads REQUIRED)
+  add_executable(soak_arm64_weak_memory tests/soak_arm64_weak_memory.cpp)
+  target_include_directories(soak_arm64_weak_memory PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(soak_arm64_weak_memory PRIVATE octulip_compiler_flags Threads::Threads)
+endif()
+
 
 
 if(BUILD_TESTING AND GTest_FOUND)

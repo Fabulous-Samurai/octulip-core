@@ -156,6 +156,7 @@ public:
         total_executed_.store(0, std::memory_order_relaxed);
         total_stolen_.store(0, std::memory_order_relaxed);
         failed_steals_.store(0, std::memory_order_relaxed);
+        in_flight_.store(0, std::memory_order_relaxed);
     }
 
     ~WorkStealingRuntime() { stop(); }
@@ -218,6 +219,9 @@ public:
         const auto n = static_cast<uint32_t>(workers_.size());
 
         const auto all_empty = [&]() noexcept {
+            if (in_flight_.load(std::memory_order_acquire) != 0) {
+                return false;
+            }
             for (uint32_t i = 0; i < n; ++i) {
                 if (!inboxes_[i]->ring.empty() || !deques_[i]->empty()) {
                     return false;
@@ -249,6 +253,8 @@ public:
                         workers_.size();
         }
         BoundedMpmcRing<OctulipTask>& ring = inboxes_[worker_id]->ring;
+        // Increment before ring.push() release-store so workers cannot decrement first.
+        in_flight_.fetch_add(1, std::memory_order_relaxed);
         for (int spins = 0;; ++spins) {
             if (ring.push(task)) {
                 return;
@@ -411,7 +417,14 @@ private:
         }
     }
 
-    void execute_task(const OctulipTask& task, uint32_t worker_id) const {
+    void execute_task(const OctulipTask& task, uint32_t worker_id) {
+        struct InFlightGuard {
+            std::atomic<uint64_t>& counter;
+            ~InFlightGuard() noexcept {
+                counter.fetch_sub(1, std::memory_order_release);
+            }
+        } guard{in_flight_};
+
         OCTULIP_PROFILE_SCOPE("ExecuteTask");
         if (task.fn) {
             task.fn(task.arg, worker_id);
@@ -432,6 +445,7 @@ private:
     alignas(64) std::atomic<uint64_t> total_executed_;
     alignas(64) std::atomic<uint64_t> total_stolen_;
     alignas(64) std::atomic<uint64_t> failed_steals_;
+    alignas(64) std::atomic<uint64_t> in_flight_{0};
 };
 
 } // namespace octulip::core

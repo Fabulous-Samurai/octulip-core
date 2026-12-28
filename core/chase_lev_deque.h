@@ -36,7 +36,23 @@ public:
     static constexpr size_t DEFAULT_CAPACITY = 262144; // 256K Slot
 
     struct alignas(64) Cell {
-        OctulipTask task{};
+        std::atomic<void (*)(void*, uint32_t)> fn{nullptr};
+        std::atomic<void*> arg{nullptr};
+        std::atomic<size_t> task_id{0};
+
+        void store_relaxed(const OctulipTask& t) noexcept {
+            fn.store(t.fn, std::memory_order_relaxed);
+            arg.store(t.arg, std::memory_order_relaxed);
+            task_id.store(t.task_id, std::memory_order_relaxed);
+        }
+
+        [[nodiscard]] OctulipTask load_relaxed() const noexcept {
+            return OctulipTask{
+                fn.load(std::memory_order_relaxed),
+                arg.load(std::memory_order_relaxed),
+                task_id.load(std::memory_order_relaxed)
+            };
+        }
     };
 
     explicit ChaseLevDeque(size_t capacity = DEFAULT_CAPACITY)
@@ -61,7 +77,7 @@ public:
             return false;
         }
 
-        buffer_[b & buffer_mask_].task = task;
+        buffer_[b & buffer_mask_].store_relaxed(task);
         bottom_.store(b + 1, std::memory_order_release);
         return true;
     }
@@ -83,7 +99,7 @@ public:
             return false;
         }
 
-        task = buffer_[b & buffer_mask_].task;
+        task = buffer_[b & buffer_mask_].load_relaxed();
 
         if (t == b) {
             // Son eleman: thief ile yarış.
@@ -105,12 +121,14 @@ public:
     // Kazananı top CAS belirler: her eleman için TAM BİR kazanan olur.
     bool steal(OctulipTask& task) noexcept {
         int64_t t = top_.load(std::memory_order_acquire);
+        // Required on weak memory models (ARM64) per Le et al., PPoPP 2013.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
 
         if (int64_t b = bottom_.load(std::memory_order_acquire); t >= b) {
             return false;
         }
 
-        task = buffer_[t & buffer_mask_].task;
+        task = buffer_[t & buffer_mask_].load_relaxed();
 
         if (!top_.compare_exchange_strong(t, t + 1,
                                           std::memory_order_seq_cst,
@@ -122,8 +140,8 @@ public:
     }
 
     size_t size() const noexcept {
-        int64_t t = top_.load(std::memory_order_relaxed);
-        int64_t b = bottom_.load(std::memory_order_relaxed);
+        int64_t t = top_.load(std::memory_order_acquire);
+        int64_t b = bottom_.load(std::memory_order_acquire);
         return (b >= t) ? static_cast<size_t>(b - t) : 0;
     }
 

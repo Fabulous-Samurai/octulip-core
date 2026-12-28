@@ -1,0 +1,55 @@
+name: GenMC Weak-Memory Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: genmc-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  genmc-rc11:
+    name: GenMC (RC11 · Seqlock & SPSC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config git bc \
+            clang-19 clang-tools-19 llvm-19 llvm-19-dev libclang-19-dev \
+            libffi-dev zlib1g-dev libedit-dev
+
+      - name: Build and install GenMC (CMake)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/MPI-SWS/genmc.git /tmp/genmc
+          cmake -S /tmp/genmc -B /tmp/genmc-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-19 \
+            -DCMAKE_CXX_COMPILER=clang++-19 \
+            -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+            -DCMAKE_PREFIX_PATH=/usr/lib/llvm-19
+          cmake --build /tmp/genmc-build --parallel
+          sudo cmake --install /tmp/genmc-build
+          genmc --version
+
+      - name: Verify Seqlock and SpscRing under RC11
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== GenMC [RC11]: verify/genmc_seqlock.cpp ==="
+          genmc -rc11 -- verify/genmc_seqlock.cpp
+          echo "=== GenMC [RC11]: verify/genmc_spsc.cpp ==="
+          genmc -rc11 -- verify/genmc_spsc.cpp
+          echo "=== GENMC RC11 VERIFICATION PASSED ==="

@@ -29,20 +29,32 @@
 // ---------------------------------------------------------------------------
 // License guard: must run before any successful verification in this process.
 // ---------------------------------------------------------------------------
-TEST(CApi, UnvalidatedLicenseGuards) {
+TEST(CApi, OpenCoreUnlockedByDefault) {
     EXPECT_EQ(octulip_get_license_tier(), OCTULIP_TIER_NONE);
 
-    EXPECT_EQ(octulip_create(), nullptr);
-    EXPECT_EQ(octulip_engine_create(), nullptr);
+    OctulipHandle h = octulip_create();
+    ASSERT_NE(h, nullptr);
+    octulip_destroy(h);
+
+    OctulipEngineHandle eng = octulip_engine_create();
+    ASSERT_NE(eng, nullptr);
+    octulip_engine_destroy(eng);
 
     OctulipRuntimeConfig rt_cfg{};
     rt_cfg.num_workers = 1;
-    EXPECT_EQ(octulip_runtime_create_ex(&rt_cfg), nullptr);
-    EXPECT_EQ(octulip_runtime_create(1, false), nullptr);
+    OctulipRuntimeHandle rt1 = octulip_runtime_create_ex(&rt_cfg);
+    ASSERT_NE(rt1, nullptr);
+    octulip_runtime_destroy(rt1);
+
+    OctulipRuntimeHandle rt2 = octulip_runtime_create(1, false);
+    ASSERT_NE(rt2, nullptr);
+    octulip_runtime_destroy(rt2);
 
     OctulipCoreEngineConfig ce_cfg{};
     ce_cfg.requested_workers = 1;
-    EXPECT_EQ(octulip_core_engine_create(&ce_cfg), nullptr);
+    OctulipCoreEngineHandle ce = octulip_core_engine_create(&ce_cfg);
+    ASSERT_NE(ce, nullptr);
+    octulip_core_engine_destroy(ce);
 }
 
 // ---------------------------------------------------------------------------

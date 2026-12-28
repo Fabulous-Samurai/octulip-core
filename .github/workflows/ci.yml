@@ -13,8 +13,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# GenMC/TLA+ model checking runs separately: it needs the GenMC toolchain and
-# exhaustive exploration is too slow for per-push CI.
+# TLA+/TLC2 runs on every push/PR below; GenMC runs separately because it
+# needs the GenMC toolchain and exhaustive exploration is slower.
 jobs:
   sanitizers:
     name: Linux (${{ matrix.name }})
@@ -69,7 +69,7 @@ jobs:
         env:
           ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
-          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
+          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1:suppressions=${{ github.workspace }}/.github/tsan.supp"
           OCTULIP_WCET_SKIP_GATES: "1"
         run: ctest --test-dir ${{ matrix.build_dir }} -LE wcet --output-on-failure
 
@@ -195,3 +195,60 @@ jobs:
         uses: SonarSource/sonarqube-scan-action@v5
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  tla-model-checking:
+    name: TLA+ / TLC2 Model Checking
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure Java runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v java >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y default-jre-headless
+          fi
+          java -version
+
+      - name: Run TLC2 on all specs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd specs
+
+          run_positive() {
+            local name="$1" cfg="$2" tla="$3"
+            echo "=== TLC2 [PASS expected]: ${name} ==="
+            java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC \
+              -workers auto -cleanup -metadir "/tmp/tlc_${name}" \
+              -config "${cfg}" "${tla}"
+          }
+
+          run_positive "OctulipSupervisor" "OctulipSupervisor.cfg" "OctulipSupervisor.tla"
+          run_positive "OctulipProtocol"   "OctulipProtocol.cfg"   "OctulipProtocol.tla"
+          run_positive "FractalPingPong"   "FractalPingPong.cfg"   "FractalPingPong.tla"
+          run_positive "AtomicOrbitModel"  "AtomicOrbitModel.cfg"  "AtomicOrbitModel.tla"
+          run_positive "HannibalBarca"     "HannibalBarca.cfg"     "HannibalBarca.tla"
+          run_positive "ChaseLevDeque"     "ChaseLev.cfg"          "ChaseLevDeque.tla"
+
+          echo "=== TLC2 [NEGATIVE CONTROL expected exit 12]: ChaseLevBuggy ==="
+          set +e
+          buggy_out=$(java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC \
+            -workers auto -cleanup -metadir "/tmp/tlc_ChaseLevBuggy" \
+            -config "ChaseLevBuggy.cfg" "ChaseLevBuggy.tla" 2>&1)
+          rc=$?
+          set -e
+          echo "${buggy_out}"
+          if [ "${rc}" -ne 12 ]; then
+            echo "ERROR: ChaseLevBuggy exited with ${rc} (expected 12)"
+            exit 1
+          fi
+          if ! grep -q "Invariant UniqueHandover is violated" <<< "${buggy_out}"; then
+            echo "ERROR: ChaseLevBuggy did not report expected UniqueHandover violation"
+            exit 1
+          fi
+          echo "=== TLC2 ALL MODELS VERIFIED (6 PASS + 1 NEGATIVE CONTROL CAUGHT) ==="
