@@ -1,0 +1,70 @@
+name: Bug Report
+description: Report a defect, crash, sanitizer failure, or determinism regression in Octulip Core.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Concise description of the bug and expected vs. actual behavior.
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating System
+      description: e.g., Windows 11 24H2, Ubuntu 24.04 LTS, Debian 12 (WSL2)
+      placeholder: "Ubuntu 24.04 LTS"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: arch
+    attributes:
+      label: CPU Architecture
+      options:
+        - x86-64
+        - ARM64 (aarch64)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: compiler
+    attributes:
+      label: Compiler & CMake Version
+      placeholder: "Clang 19.1.7, CMake 3.31.6"
+    validations:
+      required: true
+
+  - type: input
+    id: sanitizers
+    attributes:
+      label: Sanitizer / Build Flags
+      description: e.g., Release, ASan+UBSan, TSan, OCTULIP_EXT_FLIGHT_TELEMETRY=ON/OFF
+      placeholder: "-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+    validations:
+      required: false
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Command & Minimal Steps
+      render: bash
+      placeholder: |
+        cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
+        cmake --build build --parallel
+        OCTULIP_WCET_SKIP_GATES=1 ctest --test-dir build -LE wcet --output-on-failure
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Sanitizer Trace / RT Fingerprint
+      description: Paste relevant failure output or `octulip_rt_fingerprint_json` output.
+      render: text
+    validations:
+      required: false

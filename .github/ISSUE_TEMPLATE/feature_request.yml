@@ -1,0 +1,36 @@
+name: Feature Request
+description: Propose a new capability, benchmark, platform target, or documentation improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What problem or limitation are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the API, architecture, or benchmark design you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: invariants
+    attributes:
+      label: Determinism / ABI / Hot-Path Impact
+      description: Does this affect zero-alloc hot paths, C ABI (`octulip_c_api.h`), `memory_order_*`, or WCET gates?
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative designs or compile-time opt-ins considered.
+    validations:
+      required: false
