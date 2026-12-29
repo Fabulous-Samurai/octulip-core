@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.31...4.5)
 
-project(Octulip VERSION 2.4.0 LANGUAGES C CXX)
+project(Octulip VERSION 2.4.1 LANGUAGES C CXX)
 
 
 
