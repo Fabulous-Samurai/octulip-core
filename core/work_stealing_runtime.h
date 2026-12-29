@@ -228,47 +228,55 @@ public:
     //
     // Donus: true = quiesced | false = timeout.
     // =======================================================================
-    bool wait_idle(uint64_t timeout_ns = 0) noexcept {
+    [[nodiscard]] static std::chrono::steady_clock::time_point
+    compute_idle_deadline(uint64_t timeout_ns) noexcept {
         namespace ch = std::chrono;
-        ch::steady_clock::time_point deadline = ch::steady_clock::time_point::max();
-        if (timeout_ns != 0) {
-            const auto now = ch::steady_clock::now();
-            const auto remaining = ch::steady_clock::time_point::max() - now;
-            const uint64_t max_ns = (remaining.count() > 0)
-                ? static_cast<uint64_t>(ch::duration_cast<ch::nanoseconds>(remaining).count())
-                : uint64_t{0};
-            const uint64_t clamped_ns = std::min(timeout_ns, max_ns);
-            deadline = now + ch::duration_cast<ch::steady_clock::duration>(
-                                 ch::nanoseconds(clamped_ns));
+        if (timeout_ns == 0) {
+            return ch::steady_clock::time_point::max();
         }
+        const auto now = ch::steady_clock::now();
+        const auto remaining = ch::steady_clock::time_point::max() - now;
+        const uint64_t max_ns = (remaining.count() > 0)
+            ? static_cast<uint64_t>(ch::duration_cast<ch::nanoseconds>(remaining).count())
+            : uint64_t{0};
+        const uint64_t clamped_ns = std::min(timeout_ns, max_ns);
+        return now + ch::duration_cast<ch::steady_clock::duration>(
+                         ch::nanoseconds(clamped_ns));
+    }
 
+    [[nodiscard]] bool all_queues_empty() const noexcept {
+        if (in_flight_.load(std::memory_order_acquire) != 0) {
+            return false;
+        }
         const auto n = static_cast<uint32_t>(workers_.size());
-
-        const auto all_empty = [&]() noexcept {
-            if (in_flight_.load(std::memory_order_acquire) != 0) {
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!inboxes_[i]->ring.empty() || !deques_[i]->empty()) {
                 return false;
             }
-            for (uint32_t i = 0; i < n; ++i) {
-                if (!inboxes_[i]->ring.empty() || !deques_[i]->empty()) {
-                    return false;
-                }
-            }
-            return true;
-        };
+        }
+        return true;
+    }
 
+    // 3-fazli teyit (havada-gorev penceresine karsi)
+    [[nodiscard]] bool confirm_quiescence() const noexcept {
+        for (int phase = 0; phase < 3; ++phase) {
+            cpu_relax();
+            if (!all_queues_empty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool wait_idle(uint64_t timeout_ns = 0) noexcept {
+        const auto deadline = compute_idle_deadline(timeout_ns);
         for (;;) {
-            // 3-fazli teyit (havada-gorev penceresine karsi)
-            if (const auto confirm_idle = [&]() noexcept {
-                    for (int phase = 0; phase < 3; ++phase) {
-                        cpu_relax();
-                        if (!all_empty()) return false;
-                    }
-                    return true;
-                };
-                all_empty() && confirm_idle()) {
+            if (all_queues_empty() && confirm_quiescence()) {
                 return true;
             }
-            if (ch::steady_clock::now() > deadline) return false;
+            if (std::chrono::steady_clock::now() > deadline) {
+                return false;
+            }
             cpu_relax();
         }
     }

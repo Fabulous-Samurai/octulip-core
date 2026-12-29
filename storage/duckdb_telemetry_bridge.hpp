@@ -496,67 +496,77 @@ class DuckDBTelemetryBridge {
         #endif
     }
 
+    #if OCTULIP_HAS_DUCKDB_C_API
+    [[nodiscard]] bool append_sample_row(const TelemetrySample& s) noexcept {
+        return duckdb_append_uint64(appender_, s.timestamp_ns) == DuckDBSuccess &&
+               duckdb_append_uint64(appender_, s.tasks_executed) == DuckDBSuccess &&
+               duckdb_append_uint64(appender_, s.tasks_stolen) == DuckDBSuccess &&
+               duckdb_append_uint64(appender_, s.failed_steals) == DuckDBSuccess &&
+               duckdb_append_uint64(appender_, s.supervisor_active_bytes) == DuckDBSuccess &&
+               duckdb_append_uint64(appender_, s.supervisor_capacity_bytes) == DuckDBSuccess &&
+               duckdb_append_uint16(appender_, s.alloc_misses) == DuckDBSuccess &&
+               duckdb_append_uint16(appender_, s.sentinel_isolations) == DuckDBSuccess &&
+               duckdb_append_int32(appender_,  s.bandit_arm) == DuckDBSuccess &&
+               duckdb_append_float(appender_,  s.p99_latency_us) == DuckDBSuccess &&
+               duckdb_append_float(appender_,  s.bandit_reward) == DuckDBSuccess &&
+               duckdb_appender_end_row(appender_) == DuckDBSuccess;
+    }
+
+    void flush_vss_vectors(const std::vector<TelemetrySample>& batch) {
+        if (!vss_hnsw_ready_.load(std::memory_order_acquire) || !con_) {
+            return;
+        }
+        std::string values;
+        for (const auto& s : batch) {
+            const float ram_util = (s.supervisor_capacity_bytes > 0)
+                ? static_cast<float>(static_cast<double>(s.supervisor_active_bytes) /
+                                     static_cast<double>(s.supervisor_capacity_bytes))
+                : 0.0f;
+            const auto isol = static_cast<float>(s.sentinel_isolations);
+            const double norm_sq =
+                static_cast<double>(s.p99_latency_us) * static_cast<double>(s.p99_latency_us) +
+                static_cast<double>(ram_util) * static_cast<double>(ram_util) +
+                static_cast<double>(isol) * static_cast<double>(isol) +
+                static_cast<double>(s.bandit_reward) * static_cast<double>(s.bandit_reward);
+            if (!std::isfinite(norm_sq) || norm_sq <= 0.0) {
+                continue;
+            }
+            if (!values.empty()) values += ',';
+            values += std::format(
+                "({}, {}, {:.9g}, {:.9g}, [{:.9g}, {:.9g}, {:.9g}, {:.9g}]::FLOAT[4])",
+                s.timestamp_ns, s.bandit_arm, s.p99_latency_us, s.bandit_reward,
+                s.p99_latency_us, ram_util, isol, s.bandit_reward);
+        }
+        if (values.empty()) {
+            return;
+        }
+        const std::string sql = std::format("INSERT INTO ram_perf_vectors VALUES {};", values);
+        duckdb_result vres{};
+        if (duckdb_query(con_, sql.c_str(), &vres) != DuckDBSuccess) {
+            failed_flushes_.fetch_add(1, std::memory_order_relaxed);
+        }
+        duckdb_destroy_result(&vres);
+    }
+    #endif
+
     void flush_batch(const std::vector<TelemetrySample>& batch) noexcept {
         if (batch.empty()) return;
         #if OCTULIP_HAS_DUCKDB_C_API
         try {
             std::scoped_lock db_lock(db_mutex_);
             if (!appender_) return;
-            bool append_ok = true;
             for (const auto& s : batch) {
-                if (duckdb_append_uint64(appender_, s.timestamp_ns) != DuckDBSuccess ||
-                    duckdb_append_uint64(appender_, s.tasks_executed) != DuckDBSuccess ||
-                    duckdb_append_uint64(appender_, s.tasks_stolen) != DuckDBSuccess ||
-                    duckdb_append_uint64(appender_, s.failed_steals) != DuckDBSuccess ||
-                    duckdb_append_uint64(appender_, s.supervisor_active_bytes) != DuckDBSuccess ||
-                    duckdb_append_uint64(appender_, s.supervisor_capacity_bytes) != DuckDBSuccess ||
-                    duckdb_append_uint16(appender_, s.alloc_misses) != DuckDBSuccess ||
-                    duckdb_append_uint16(appender_, s.sentinel_isolations) != DuckDBSuccess ||
-                    duckdb_append_int32(appender_,  s.bandit_arm) != DuckDBSuccess ||
-                    duckdb_append_float(appender_,  s.p99_latency_us) != DuckDBSuccess ||
-                    duckdb_append_float(appender_,  s.bandit_reward) != DuckDBSuccess ||
-                    duckdb_appender_end_row(appender_) != DuckDBSuccess) {
-                    append_ok = false;
-                    break;
+                if (!append_sample_row(s)) {
+                    failed_flushes_.fetch_add(1, std::memory_order_relaxed);
+                    return;
                 }
             }
-            if (!append_ok || duckdb_appender_flush(appender_) != DuckDBSuccess) {
+            if (duckdb_appender_flush(appender_) != DuckDBSuccess) {
                 failed_flushes_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
             std::atomic_ref<uint64_t>(persisted_samples_).fetch_add(batch.size(), std::memory_order_relaxed);
-            const bool vss_ready = vss_hnsw_ready_.load(std::memory_order_acquire);
-            if (vss_ready && con_) {
-                std::string values;
-                for (const auto& s : batch) {
-                    const float ram_util = (s.supervisor_capacity_bytes > 0)
-                        ? static_cast<float>(static_cast<double>(s.supervisor_active_bytes) /
-                                             static_cast<double>(s.supervisor_capacity_bytes))
-                        : 0.0f;
-                    const auto isol = static_cast<float>(s.sentinel_isolations);
-                    if (const double norm_sq =
-                            static_cast<double>(s.p99_latency_us) * static_cast<double>(s.p99_latency_us) +
-                            static_cast<double>(ram_util) * static_cast<double>(ram_util) +
-                            static_cast<double>(isol) * static_cast<double>(isol) +
-                            static_cast<double>(s.bandit_reward) * static_cast<double>(s.bandit_reward);
-                        !std::isfinite(norm_sq) || norm_sq <= 0.0) {
-                        continue;
-                    }
-                    if (!values.empty()) values += ',';
-                    values += std::format(
-                        "({}, {}, {:.9g}, {:.9g}, [{:.9g}, {:.9g}, {:.9g}, {:.9g}]::FLOAT[4])",
-                        s.timestamp_ns, s.bandit_arm, s.p99_latency_us, s.bandit_reward,
-                        s.p99_latency_us, ram_util, isol, s.bandit_reward);
-                }
-                if (!values.empty()) {
-                    const std::string sql = std::format("INSERT INTO ram_perf_vectors VALUES {};", values);
-                    duckdb_result vres{};
-                    if (duckdb_query(con_, sql.c_str(), &vres) != DuckDBSuccess) {
-                        failed_flushes_.fetch_add(1, std::memory_order_relaxed);
-                    }
-                    duckdb_destroy_result(&vres);
-                }
-            }
+            flush_vss_vectors(batch);
         } catch (...) {
             failed_flushes_.fetch_add(1, std::memory_order_relaxed);
             return;

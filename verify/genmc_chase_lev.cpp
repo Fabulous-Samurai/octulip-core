@@ -11,9 +11,11 @@ constexpr std::size_t kCap = 4;
 constexpr std::size_t kMask = kCap - 1;
 
 struct ChaseLevModel {
-    std::array<std::atomic<uint64_t>, kCap> buffer_{};
-    std::atomic<int64_t> top_{0};
-    std::atomic<int64_t> bottom_{0};
+    // Scalar atomics first so GenMC v0.20.0 NameInfo registers offset 0
+    // (mirrors core/chase_lev_deque.h cache-line isolation).
+    alignas(64) std::atomic<int64_t> top_{0};
+    alignas(64) std::atomic<int64_t> bottom_{0};
+    alignas(64) std::atomic<uint64_t> buffer_[kCap]{};
 
     bool push(uint64_t val) noexcept {
         const int64_t b = bottom_.load(std::memory_order_relaxed);
@@ -65,11 +67,16 @@ constexpr uint64_t kItem1 = 1;
 constexpr uint64_t kItem2 = 2;
 
 ChaseLevModel dq;
-std::atomic<int> seen[3]{};
+std::atomic<int> seen1{0};
+std::atomic<int> seen2{0};
 
 void record_item(uint64_t v) noexcept {
     assert(v == kItem1 || v == kItem2);
-    seen[v].fetch_add(1, std::memory_order_relaxed);
+    if (v == kItem1) {
+        seen1.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        seen2.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 void* owner_thread(void*) {
@@ -97,13 +104,13 @@ int main() {
 
     // UniqueHandover: each pushed item must be handed over at most once,
     // and together owner + thief must consume both (zero loss, zero dup).
-    const int c1 = seen[kItem1].load(std::memory_order_relaxed);
-    const int c2 = seen[kItem2].load(std::memory_order_relaxed);
+    const int c1 = seen1.load(std::memory_order_relaxed);
+    const int c2 = seen2.load(std::memory_order_relaxed);
     assert(c1 <= 1 && c2 <= 1);
     // Drain any item thief observed as empty before owner's second push.
     uint64_t rem = 0;
     while (dq.pop(rem)) record_item(rem);
-    assert(seen[kItem1].load(std::memory_order_relaxed) == 1);
-    assert(seen[kItem2].load(std::memory_order_relaxed) == 1);
+    assert(seen1.load(std::memory_order_relaxed) == 1);
+    assert(seen2.load(std::memory_order_relaxed) == 1);
     return 0;
 }
