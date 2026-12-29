@@ -1,4 +1,6 @@
 // genmc -rc11 verify/genmc_seqlock.cpp
+// Stateless RC11 model-checking driver mirroring include/telemetry/seqlock.hpp v2.4.0
+// (single 64B cache line layout for <= 56B payloads).
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -7,22 +9,17 @@
 #include <pthread.h>
 
 struct Payload {
-    uint64_t words[4];
+    uint64_t words[7];
 };
-static_assert(sizeof(Payload) == 32);
+static_assert(sizeof(Payload) == 56);
 
 class Seqlock {
-    static constexpr std::size_t kWords = 4;
+    static constexpr std::size_t kWords = 7;
 
     alignas(64) std::atomic<uint64_t> seq_{0};
-    alignas(64) std::array<std::atomic<uint64_t>, kWords> words_;
+    std::array<std::atomic<uint64_t>, kWords> words_{};
 
 public:
-    Seqlock() noexcept {
-        for (std::size_t i = 0; i < kWords; ++i)
-            words_[i].store(0, std::memory_order_relaxed);
-    }
-
     void write(const Payload& value) noexcept {
         const uint64_t s = seq_.load(std::memory_order_relaxed);
         seq_.store(s + 1, std::memory_order_relaxed);
@@ -46,6 +43,7 @@ public:
         return true;
     }
 };
+static_assert(sizeof(Seqlock) == 64);
 
 constexpr uint64_t kMarker = 0x5EED1234ULL;
 
@@ -53,7 +51,7 @@ Seqlock seqlock;
 
 void* writer(void*) {
     Payload value;
-    for (std::size_t i = 0; i < 4; ++i) value.words[i] = kMarker;
+    for (std::size_t i = 0; i < 7; ++i) value.words[i] = kMarker + i;
     seqlock.write(value);
     return nullptr;
 }
@@ -61,10 +59,13 @@ void* writer(void*) {
 void* reader(void*) {
     Payload value;
     if (seqlock.read(value)) {
-        const uint64_t first = value.words[0];
-        assert(first == 0 || first == kMarker);
-        for (std::size_t i = 1; i < 4; ++i)
-            assert(value.words[i] == first);
+        const bool is_zero = (value.words[0] == 0);
+        const bool is_written = (value.words[0] == kMarker);
+        assert(is_zero || is_written);
+        for (std::size_t i = 1; i < 7; ++i) {
+            const uint64_t expected = is_zero ? 0 : (kMarker + i);
+            assert(value.words[i] == expected);
+        }
     }
     return nullptr;
 }

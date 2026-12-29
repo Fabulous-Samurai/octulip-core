@@ -15,12 +15,6 @@ struct ChaseLevModel {
     std::atomic<int64_t> top_{0};
     std::atomic<int64_t> bottom_{0};
 
-    ChaseLevModel() noexcept {
-        for (std::size_t i = 0; i < kCap; ++i) {
-            buffer_[i].store(0, std::memory_order_relaxed);
-        }
-    }
-
     bool push(uint64_t val) noexcept {
         const int64_t b = bottom_.load(std::memory_order_relaxed);
         const int64_t t = top_.load(std::memory_order_acquire);

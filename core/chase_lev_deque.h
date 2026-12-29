@@ -7,6 +7,7 @@
 #include <span>
 #include <cstdint>
 #include <cstddef>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace octulip::core {
@@ -155,7 +156,11 @@ public:
 private:
     [[nodiscard]] static size_t validate_capacity(size_t capacity) {
         if (capacity == 0 || !std::has_single_bit(capacity)) {
+#if defined(__cpp_exceptions)
             throw std::invalid_argument("Capacity must be a power of 2");
+#else
+            std::abort();
+#endif
         }
         return capacity;
     }

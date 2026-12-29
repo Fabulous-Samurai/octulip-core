@@ -2,6 +2,20 @@ name: GenMC Weak-Memory Verification
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - "verify/**"
+      - "include/telemetry/seqlock.hpp"
+      - "core/chase_lev_deque.h"
+      - "storage/duckdb_telemetry_bridge.hpp"
+      - ".github/workflows/genmc.yml"
+  pull_request:
+    paths:
+      - "verify/**"
+      - "include/telemetry/seqlock.hpp"
+      - "core/chase_lev_deque.h"
+      - "storage/duckdb_telemetry_bridge.hpp"
+      - ".github/workflows/genmc.yml"
 
 permissions:
   contents: read
@@ -33,7 +47,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/MPI-SWS/genmc.git /tmp/genmc
+          git clone --depth 1 --branch v0.20.0 https://github.com/MPI-SWS/genmc.git /tmp/genmc
           cmake -S /tmp/genmc -B /tmp/genmc-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang-19 \

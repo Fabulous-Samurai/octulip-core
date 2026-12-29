@@ -30,13 +30,19 @@ namespace octulip::security {
 // ============================================================================
 // HardenedCodec — hot-path veri maskeleme + bütünlük katmanı.
 //
-// v1.8.0 DENETİM NOTU (dürüst pozisyonlama):
-//   X86 yolunda keystream = TEK AESENC round + salt-XOR. Bu TAM AES-CTR
-//   DEĞİLDİR — amacı, bellekte dolaşan hücreleri anahtar-bağımlı maskeyle
-//   gizlemek ve AES-NI tabanlı 8B etiketle bütünlük sağlamaktır
-//   (ölçüm: ~38ns, benchmark_wcet bileşen 2). FIPS uyumlu/kriptografik
-//   şifreleme gerektiren veri için ayrı AES-GCM hattı kullanılmalıdır.
-//   Bu bilinçli bir tasarım tercihidir: WCET determinizmi + hız öncelikli.
+// v2.4.x DENETİM NOTU (dürüst pozisyonlama):
+//   Blok-başı 2-round AESENC (x86) / vaeseq_u8 (ARM64) + SplitMix64 fallback
+//   keystream (ctr = {sequence_id, dynamic_salt, block_idx, pool_meta}) ile
+//   üç 16B yük bloğu birbirinden bağımsız maskelenir ve `flags |= 0x01u`
+//   korunarak başlığa yazılır. Etiket (`x86_tag`/`arm_tag`), 2 son tur ve
+//   128->64 XOR fold ile tüm 48 baytı kapsar (`48/48` bayt tamper reddi,
+//   ölçüm: `28.96 ns/cell`).
+//
+//   Bu sınıf tam bir standart AEAD değildir (RFC 10032 AEGIS veya NIST
+//   SP 800-232 Ascon ile kıyaslandığında daha dar, WCET-deterministik bir
+//   bellek-içi maskeleme/bütünlük katmanıdır) ve FIPS uyumlu bir AES-GCM
+//   hattı DEĞİLDİR. Kriptografik gizlilik/uyumluluk gerektiren veriler
+//   için ayrı bir FIPS AES-GCM (veya standart AEAD) hattı kullanılmalıdır.
 // ============================================================================
 class HardenedCodec {
     [[nodiscard]] static inline uint64_t fallback_tag(

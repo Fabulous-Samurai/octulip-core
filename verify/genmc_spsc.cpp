@@ -15,11 +15,7 @@ class SpscRing {
     static constexpr std::size_t kMask = kCapacity - 1;
 
     struct Slot {
-        std::array<std::atomic<uint64_t>, kWords> words;
-
-        Slot() noexcept {
-            for (auto& word : words) word.store(0, std::memory_order_relaxed);
-        }
+        std::array<std::atomic<uint64_t>, kWords> words{};
     };
 
     alignas(64) std::array<Slot, kCapacity> slots_{};

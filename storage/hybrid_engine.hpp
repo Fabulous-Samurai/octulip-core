@@ -21,6 +21,14 @@ struct QueryResult {
     bool routed_to_duckdb{false};
 };
 
+// ============================================================================
+// EXPERIMENTAL / ROUTING SIMULATION STUB
+//   - `ingest_record()` updates the bandit & reorder buffer, but its sink
+//     branches (SQLite WAL / L1_RING / DuckDB Appender) are intentional no-ops.
+//   - `execute_query()` returns deterministic mock `QueryResult` values
+//     without executing SQL against a real database engine.
+//   - Production cold-plane analytics lives in `storage/duckdb_telemetry_bridge.hpp`.
+// ============================================================================
 class alignas(64) HybridDatabaseEngine {
 private:
     struct SpinGuard {
