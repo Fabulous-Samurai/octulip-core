@@ -28,7 +28,9 @@ struct ChaseLevModel {
 
     bool pop(uint64_t& out) noexcept {
         const int64_t b = bottom_.load(std::memory_order_relaxed) - 1;
-        bottom_.store(b, std::memory_order_relaxed);
+        // Release preserves C++20/RC11 release-sequence semantics (P0982R1) so
+        // steal()'s bottom_.load(acquire) still synchronizes-with prior push() writes.
+        bottom_.store(b, std::memory_order_release);
         std::atomic_thread_fence(std::memory_order_seq_cst);
         int64_t t = top_.load(std::memory_order_acquire);
         if (t > b) {
