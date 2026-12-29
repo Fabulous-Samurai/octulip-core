@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../include/config.hpp"
 #include "../security/secure_cache_cell.hpp"
 #include "../ai/contextual_bandit.hpp"
 #include "../protocol/reorder_buffer.hpp"
@@ -26,7 +27,7 @@ private:
         std::atomic_flag& flag;
         explicit SpinGuard(std::atomic_flag& f) noexcept : flag(f) {
             while (flag.test_and_set(std::memory_order_acquire)) {
-                // Busy-wait until the spinlock is released.
+                OCTULIP_CPU_PAUSE();
             }
         }
         ~SpinGuard() noexcept { flag.clear(std::memory_order_release); }

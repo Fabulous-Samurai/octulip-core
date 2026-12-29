@@ -343,13 +343,37 @@ TEST(WorkStealingBranches, RingValidationAndEmptyIdle) {
 // Branch coverage: submit out-of-range wrap, busy wait_idle timeout, null fn.
 // ---------------------------------------------------------------------------
 TEST(WorkStealingBranches, BusyWaitIdleTimeoutAndNullTask) {
-    // Queued work with no started worker keeps runtime busy forever.
-    WorkStealingRuntime busy(2);
+    // Unstarted runtime rejects submit().
+    WorkStealingRuntime busy(2, false, 8, IdlePolicy::Adaptive, false);
     OctulipTask queued{};
     queued.fn = nullptr;
-    busy.submit(queued, 1);
+    EXPECT_FALSE(busy.submit(queued, 1))
+        << "submit() must return false while runtime is not running";
+
+    // A started runtime executing a blocking task must time out in wait_idle().
+    struct BlockCtx {
+        std::atomic<bool> started{false};
+        std::atomic<bool> release{false};
+    } block_ctx;
+    OctulipTask blocker{};
+    blocker.fn = [](void* arg, uint32_t) {
+        auto* ctx = static_cast<BlockCtx*>(arg);
+        ctx->started.store(true, std::memory_order_release);
+        while (!ctx->release.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+    };
+    blocker.arg = &block_ctx;
+    busy.start();
+    EXPECT_TRUE(busy.submit(blocker, 1));
+    ASSERT_TRUE(wait_until([&] {
+        return block_ctx.started.load(std::memory_order_acquire);
+    }, std::chrono::seconds(5)));
     EXPECT_FALSE(busy.wait_idle(5'000'000))
-        << "Finite timeout must report false while queues are non-empty";
+        << "Finite timeout must report false while a task is executing";
+    block_ctx.release.store(true, std::memory_order_release);
+    EXPECT_TRUE(busy.wait_idle(5'000'000'000ULL));
+    busy.stop();
 
     // Out-of-range submit (not kRoundRobin sentinel) wraps via round-robin.
     WorkStealingRuntime rt(2, false, 8, IdlePolicy::Adaptive, false);

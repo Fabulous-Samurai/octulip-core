@@ -18,7 +18,6 @@
 #include "../core/work_stealing_runtime.h"
 #include "../core/topology.h" // v1.8.0: CPU topoloji taramasi (AUTO politika)
 #include "../include/octulip.hpp"
-#include "../storage/async_db_pump.hpp"
 #include "../runtime/core_runtime_engine.hpp"
 
 // V1.1.0 Aşama 3: SIMD Math
@@ -39,10 +38,8 @@
 #include <algorithm>
 #include <bit>
 #include <expected>
-#include <mutex>
 #include <new>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -106,36 +103,6 @@ static std::atomic<bool> g_license_validated{false};
 static std::atomic<bool> g_license_validated{true};
 #endif
 
-namespace {
-
-std::mutex g_engine_state_mutex;
-std::unordered_set<const void*> g_initialized_engines;
-
-bool set_engine_initialized(const void* engine, bool initialized) noexcept {
-    try {
-        std::scoped_lock lock(g_engine_state_mutex);
-        if (initialized) {
-            g_initialized_engines.insert(engine);
-        } else {
-            g_initialized_engines.erase(engine);
-        }
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
-[[nodiscard]] bool is_engine_initialized(const void* engine) noexcept {
-    try {
-        std::scoped_lock lock(g_engine_state_mutex);
-        return g_initialized_engines.contains(engine);
-    } catch (...) {
-        return false;
-    }
-}
-
-} // namespace
-
 // v1.9.1: doğrulanmış lisans katmanı (itch katmanlarıyla birebir)
 // OctulipLicenseTier enum değerlerini tutar: 0=None 1=Indie 2=Jam 3=Team
 #if OCTULIP_HAS_LICENSE_MANAGER
@@ -147,8 +114,7 @@ static std::atomic<int32_t> g_license_tier{1};
 struct OctulipRuntimeContext {
     octulip::storage::HybridDatabaseEngine db{};
     octulip::protocol::ReorderBuffer<64> ring_buffer{};
-std::atomic<uint64_t> processed_count{0};
-std::unique_ptr<octulip::storage::AsyncDBPump> io_pump;
+    std::atomic<uint64_t> processed_count{0};
 };
 
 extern "C" {
@@ -192,27 +158,12 @@ OCTULIP_API OctulipHandle octulip_create(void) {
     auto ctx_res = create_object<OctulipRuntimeContext>();
     if (!ctx_res.has_value()) [[unlikely]] return nullptr;
 
-    auto* ctx = ctx_res.value();
-
-    auto pump_res = create_object<octulip::storage::AsyncDBPump>(ctx->db, ctx->ring_buffer);
-    if (!pump_res.has_value()) [[unlikely]] {
-        delete ctx;
-        return nullptr;
-    }
-
-    ctx->io_pump.reset(pump_res.value());
-    // Do not start io_pump eagerly: octulip_pop_packet() is the caller-driven
-    // consumer of ctx->ring_buffer; a background consumer steals in-flight packets.
-
-    return static_cast<OctulipHandle>(ctx);
+    return static_cast<OctulipHandle>(ctx_res.value());
 }
 
 OCTULIP_API void octulip_destroy(OctulipHandle handle) {
     if (!handle) [[unlikely]] return;
     auto* ctx = static_cast<OctulipRuntimeContext*>(handle);
-    if (ctx->io_pump) {
-        ctx->io_pump->stop();
-    }
     delete ctx;
 }
 
@@ -221,10 +172,12 @@ OCTULIP_API bool octulip_push_packet(OctulipHandle handle, const OctulipPacket* 
     auto* ctx = static_cast<OctulipRuntimeContext*>(handle);
 
     octulip::security::SecureCacheCell cell{};
+    std::memcpy(cell.payload.raw.data(), packet, octulip::security::SecureCacheCell::PAYLOAD_SIZE);
     cell.header.sequence_id = packet->id;
-    cell.payload.floats[0] = packet->x;
-    cell.payload.floats[1] = packet->y;
-    cell.payload.floats[2] = packet->z;
+    cell.header.pool_meta = static_cast<uint16_t>(packet->channel & 0xFFFFu);
+    cell.header.flags = static_cast<uint16_t>((packet->channel >> 16) & 0xFFFFu);
+    cell.header.auth_tag[0] = packet->flags;
+    std::memcpy(cell.header.auth_tag.data() + 1, packet->reserved, sizeof(packet->reserved));
 
     bool accepted = ctx->ring_buffer.receive_packet(cell);
     if (accepted) [[likely]] {
@@ -242,10 +195,13 @@ OCTULIP_API bool octulip_pop_packet(OctulipHandle handle, OctulipPacket* out_pac
         return false;
     }
 
+    *out_packet = OctulipPacket{};
+    std::memcpy(out_packet, committed->payload.raw.data(), octulip::security::SecureCacheCell::PAYLOAD_SIZE);
     out_packet->id = committed->header.sequence_id;
-    out_packet->x = committed->payload.floats[0];
-    out_packet->y = committed->payload.floats[1];
-    out_packet->z = committed->payload.floats[2];
+    out_packet->channel = static_cast<uint32_t>(committed->header.pool_meta) |
+                          (static_cast<uint32_t>(committed->header.flags) << 16);
+    out_packet->flags = committed->header.auth_tag[0];
+    std::memcpy(out_packet->reserved, committed->header.auth_tag.data() + 1, sizeof(out_packet->reserved));
 
     secure_memzero(&committed.value(), sizeof(committed.value()));
     return true;
@@ -287,44 +243,50 @@ OCTULIP_API OctulipRuntimeHandle octulip_runtime_create_ex(const OctulipRuntimeC
     : octulip::core::WorkStealingRuntime::kDefaultInboxCapacity;
     if (!std::has_single_bit(inbox)) [[unlikely]] return nullptr;
 
-    auto rt_res = create_object<octulip::core::WorkStealingRuntime>(
-        cfg->num_workers,
-        cfg->pin_cores != 0,
-        inbox,
-        pol,
-        cfg->boost_priority != 0);
-    if (!rt_res.has_value()) [[unlikely]] return nullptr;
+    octulip::core::WorkStealingRuntime* rt = nullptr;
+    try {
+        auto rt_res = create_object<octulip::core::WorkStealingRuntime>(
+            cfg->num_workers,
+            cfg->pin_cores != 0,
+            inbox,
+            pol,
+            cfg->boost_priority != 0);
+        if (!rt_res.has_value()) [[unlikely]] return nullptr;
 
-    auto* rt = rt_res.value();
+        rt = rt_res.value();
 
-    switch (cfg->cpu_policy) {
-        case OCTULIP_CPU_CUSTOM:
-            if (cfg->core_map) {
-                rt->set_core_map(cfg->core_map, cfg->num_workers);
+        switch (cfg->cpu_policy) {
+            case OCTULIP_CPU_CUSTOM:
+                if (cfg->core_map) {
+                    rt->set_core_map(cfg->core_map, cfg->num_workers);
+                }
+                break;
+
+            case OCTULIP_CPU_AUTO: {
+                // E-core once, SMT kardesler atlanmis fiziksel temsilciler.
+                // 255U olculen harita: E-core'lar = mantiksal 2-9; P-core ciftleri
+                // {0,1} ve {10,11}; LP-E = {12,13}.
+                // FIX: yalnizca istenen worker sayisi kadar giris set edilir
+                // (eski kod tum topolojiyi veriyordu; get_core_map "12 worker"
+                // diye yanlis raporlardi).
+                if (const auto topo = octulip::core::detect_cpu_topology();
+                    topo.worker_order.size() >= cfg->num_workers) {
+                    rt->set_core_map(topo.worker_order.data(), cfg->num_workers);
+                }
+                // Yetersizse: sessizce sequential fallback (map bos -> worker k -> core k)
+                break;
             }
-            break;
 
-        case OCTULIP_CPU_AUTO: {
-            // E-core once, SMT kardesler atlanmis fiziksel temsilciler.
-            // 255U olculen harita: E-core'lar = mantiksal 2-9; P-core ciftleri
-            // {0,1} ve {10,11}; LP-E = {12,13}.
-            // FIX: yalnizca istenen worker sayisi kadar giris set edilir
-            // (eski kod tum topolojiyi veriyordu; get_core_map "12 worker"
-            // diye yanlis raporlardi).
-            if (const auto topo = octulip::core::detect_cpu_topology();
-                topo.worker_order.size() >= cfg->num_workers) {
-                rt->set_core_map(topo.worker_order.data(), cfg->num_workers);
-            }
-            // Yetersizse: sessizce sequential fallback (map bos -> worker k -> core k)
-            break;
+            case OCTULIP_CPU_SEQUENTIAL:
+            default:
+                break; // map bos -> eski davranis
         }
 
-        case OCTULIP_CPU_SEQUENTIAL:
-        default:
-            break; // map bos -> eski davranis
+        return static_cast<OctulipRuntimeHandle>(rt);
+    } catch (...) {
+        delete rt;
+        return nullptr;
     }
-
-    return static_cast<OctulipRuntimeHandle>(rt);
 }
 
 OCTULIP_API uint32_t octulip_runtime_get_core_map(OctulipRuntimeHandle rt,
@@ -365,8 +327,12 @@ OCTULIP_API void octulip_runtime_destroy(OctulipRuntimeHandle rt) {
 
 OCTULIP_API void octulip_runtime_start(OctulipRuntimeHandle rt) {
     if (!rt) [[unlikely]] return;
-    auto* runtime = static_cast<octulip::core::WorkStealingRuntime*>(rt);
-    runtime->start();
+    try {
+        auto* runtime = static_cast<octulip::core::WorkStealingRuntime*>(rt);
+        runtime->start();
+    } catch (...) {
+        return;
+    }
 }
 
 OCTULIP_API void octulip_runtime_stop(OctulipRuntimeHandle rt) {
@@ -404,7 +370,6 @@ OCTULIP_API OctulipEngineHandle octulip_engine_create(void) {
 
 OCTULIP_API void octulip_engine_destroy(OctulipEngineHandle engine) {
     if (!engine) [[unlikely]] return;
-    set_engine_initialized(engine, false);
     auto* eng = static_cast<octulip::Engine*>(engine);
     delete eng;
 }
@@ -412,17 +377,15 @@ OCTULIP_API void octulip_engine_destroy(OctulipEngineHandle engine) {
 OCTULIP_API bool octulip_engine_init(OctulipEngineHandle engine) {
     if (!engine) [[unlikely]] return false;
     auto* eng = static_cast<octulip::Engine*>(engine);
-    const bool ok = eng->init();
-    set_engine_initialized(engine, ok);
-    return ok;
+    return eng->init();
 }
 
 OCTULIP_API void* octulip_engine_acquire_feed(OctulipEngineHandle engine, uint8_t pool_id) {
     if (!engine) [[unlikely]] return nullptr;
     if (pool_id >= octulip::core::POOL_COUNT) [[unlikely]] return nullptr;
-    if (!is_engine_initialized(engine)) [[unlikely]] return nullptr;
+    auto* eng = static_cast<octulip::Engine*>(engine);
+    if (!eng->is_initialized()) [[unlikely]] return nullptr;
     try {
-        auto* eng = static_cast<octulip::Engine*>(engine);
         auto* payload = eng->acquire_feed_buffer(pool_id);
         return static_cast<void*>(payload);
     } catch (...) {
@@ -434,8 +397,8 @@ OCTULIP_API void octulip_engine_commit_feed(OctulipEngineHandle engine, uint8_t 
     if (!engine) [[unlikely]] return;
     if (pool_id >= octulip::core::POOL_COUNT) [[unlikely]] return;
     if (bytes_written > octulip::core::BankPayload::USABLE_DATA_SIZE) [[unlikely]] return;
-    if (!is_engine_initialized(engine)) [[unlikely]] return;
     auto* eng = static_cast<octulip::Engine*>(engine);
+    if (!eng->is_initialized()) [[unlikely]] return;
     eng->commit_feed_buffer(pool_id, bytes_written);
 }
 
@@ -444,23 +407,24 @@ OCTULIP_API void octulip_engine_commit_feed(OctulipEngineHandle engine, uint8_t 
 OCTULIP_API bool octulip_encrypt_packet(OctulipPacket* packet, uint64_t key_low, uint64_t key_high) {
     if (!packet) [[unlikely]] return false;
 
+    alignas(16) uint8_t plain[48];
+    std::memcpy(plain, packet, 48);
+
     alignas(64) octulip::security::SecureCacheCell cell{};
-    std::memcpy(cell.payload.raw.data(), packet, 48);
     cell.header.sequence_id = packet->id;
     cell.header.pool_meta = static_cast<uint16_t>(packet->channel & 0xFFFFu);
     cell.header.flags = static_cast<uint16_t>((packet->channel >> 16) & 0xFFFFu);
 
     octulip::security::HardenedCodec::encode_cell(
-        cell.payload.raw.data(), cell, key_low, key_high,
+        plain, cell, key_low, key_high,
         cell.header.sequence_id, cell.header.pool_meta
     );
 
     std::memcpy(packet, cell.payload.raw.data(), 48);
-    packet->id = cell.header.sequence_id;
-    packet->channel = static_cast<uint32_t>(cell.header.pool_meta) |
-                      (static_cast<uint32_t>(cell.header.flags) << 16);
+    // Preserve caller's packet->id and packet->channel (do not leak HardenedCodec flags bit 0x01 into channel bit 16).
     packet->flags = cell.header.auth_tag[0];
     std::memcpy(packet->reserved, cell.header.auth_tag.data() + 1, 7);
+    secure_memzero(plain, sizeof(plain));
     secure_memzero(&cell, sizeof(cell));
     return true;
 }
@@ -472,7 +436,7 @@ OCTULIP_API bool octulip_decrypt_packet(OctulipPacket* packet, uint64_t key_low,
     std::memcpy(cell.payload.raw.data(), packet, 48);
     cell.header.sequence_id = packet->id;
     cell.header.pool_meta = static_cast<uint16_t>(packet->channel & 0xFFFFu);
-    cell.header.flags = static_cast<uint16_t>((packet->channel >> 16) & 0xFFFFu);
+    cell.header.flags = static_cast<uint16_t>(((packet->channel >> 16) & 0xFFFFu) | 0x01u);
     cell.header.auth_tag[0] = packet->flags;
     std::memcpy(cell.header.auth_tag.data() + 1, packet->reserved, 7);
 
@@ -481,9 +445,7 @@ OCTULIP_API bool octulip_decrypt_packet(OctulipPacket* packet, uint64_t key_low,
         cell, dst_buf, key_low, key_high
     ); valid) [[likely]] {
         std::memcpy(packet, dst_buf, 48);
-        packet->id = cell.header.sequence_id;
-        packet->channel = static_cast<uint32_t>(cell.header.pool_meta) |
-                          (static_cast<uint32_t>(cell.header.flags) << 16);
+        // Caller's packet->id and packet->channel remain intact.
         secure_memzero(dst_buf, sizeof(dst_buf));
         secure_memzero(&cell, sizeof(cell));
         return true;
@@ -542,9 +504,9 @@ OCTULIP_API void octulip_math_batch_transform_aos(OctulipMat4 mat, float* aos_da
 
 OCTULIP_API OctulipEcsHandle octulip_ecs_create_registry(OctulipEngineHandle engine) {
     if (!engine) return nullptr;
-    if (!is_engine_initialized(engine)) return nullptr;
+    auto* eng = static_cast<octulip::Engine*>(engine);
+    if (!eng->is_initialized()) return nullptr;
     try {
-        auto* eng = static_cast<octulip::Engine*>(engine);
         auto* registry = new octulip::ecs::OctahedralRegistry(eng->raw_supervisor());
         return static_cast<OctulipEcsHandle>(registry);
     } catch (...) {
@@ -612,80 +574,88 @@ OCTULIP_API void octulip_ecs_dispatch_system(
     if (!runtime || !ecs || !func) return;
     if (pool_id >= octulip::core::POOL_COUNT) return;
 
-    auto* rt       = static_cast<octulip::core::WorkStealingRuntime*>(runtime);
-    const auto* registry = static_cast<const octulip::ecs::OctahedralRegistry*>(ecs);
+    try {
+        auto* rt       = static_cast<octulip::core::WorkStealingRuntime*>(runtime);
+        if (!rt->is_running()) return;
 
-    const auto* arena = registry->arena(pool_id);
-    if (!arena || arena->component_size == 0 || arena->component_count == 0) return;
-    if (component_size != 0 && component_size != arena->component_size) return;
+        const auto* registry = static_cast<const octulip::ecs::OctahedralRegistry*>(ecs);
 
-    const uint32_t csz      = arena->component_size;
-    const size_t   per_bank = size_t(octulip::core::BankPayload::USABLE_DATA_SIZE) / size_t(csz);
-    if (per_bank == 0) return;
+        const auto* arena = registry->arena(pool_id);
+        if (!arena || arena->component_size == 0 || arena->component_count == 0) return;
+        if (component_size != 0 && component_size != arena->component_size) return;
 
-    // Chunk hedefi: task basina ~256 bilesen; bank siniri asilmaz.
-    constexpr size_t kChunkComponents = 256;
-    const size_t chunk = std::min(kChunkComponents, per_bank);
+        const uint32_t csz      = arena->component_size;
+        const size_t   per_bank = size_t(octulip::core::BankPayload::USABLE_DATA_SIZE) / size_t(csz);
+        if (per_bank == 0) return;
 
-    // 1) Task sayisini onceden hesapla (context vektoru tek rezervasyonla).
-    size_t num_tasks = 0;
-    {
-        size_t rem = arena->component_count;
-        for ([[maybe_unused]] const auto* bank : arena->banks) {
-            if (rem == 0) break;
-            const size_t in_bank = std::min(rem, per_bank);
-            num_tasks += (in_bank + chunk - 1) / chunk;
-            rem -= in_bank;
-        }
-    }
-    if (num_tasks == 0) return;
+        // Chunk hedefi: task basina ~256 bilesen; bank siniri asilmaz.
+        constexpr size_t kChunkComponents = 256;
+        const size_t chunk = std::min(kChunkComponents, per_bank);
 
-    std::atomic<size_t> remaining_tasks(num_tasks);
-
-    struct ChunkCtx {
-        uint8_t*             data;
-        uint32_t             count;
-        OctulipEcsSystemFunc func;
-        std::atomic<size_t>* rem;
-    };
-    std::vector<ChunkCtx> contexts;
-    contexts.reserve(num_tasks);
-
-    // 2) Chunk context'lerini uret (bank sinirlarina sadik, stride=csz).
-    {
-        size_t rem = arena->component_count;
-        for (octulip::core::BankPayload* bank : arena->banks) {
-            if (rem == 0) break;
-            auto* base = reinterpret_cast<uint8_t*>(bank->data);
-            const size_t in_bank = std::min(rem, per_bank);
-            for (size_t off = 0; off < in_bank; off += chunk) {
-                const size_t cnt = std::min(chunk, in_bank - off);
-                contexts.emplace_back(base + off * csz,
-                                      static_cast<uint32_t>(cnt),
-                                      func,
-                                      &remaining_tasks);
+        // 1) Task sayisini onceden hesapla (context vektoru tek rezervasyonla).
+        size_t num_tasks = 0;
+        {
+            size_t rem = arena->component_count;
+            for ([[maybe_unused]] const auto* bank : arena->banks) {
+                if (rem == 0) break;
+                const size_t in_bank = std::min(rem, per_bank);
+                num_tasks += (in_bank + chunk - 1) / chunk;
+                rem -= in_bank;
             }
-            rem -= in_bank;
         }
-    }
+        if (num_tasks == 0) return;
 
-    // 3) Dagitim: round-robin, worker'lar arasi adil yuk.
-    uint64_t tid = 0;
-    for (ChunkCtx& c : contexts) {
-        octulip::core::OctulipTask task;
-        task.fn = [](void* arg, uint32_t worker_id) {
-            auto* cx = static_cast<ChunkCtx*>(arg);
-            cx->func(cx->data, cx->count, worker_id);
-            cx->rem->fetch_sub(1, std::memory_order_release);
+        std::atomic<size_t> remaining_tasks(num_tasks);
+
+        struct ChunkCtx {
+            uint8_t*             data;
+            uint32_t             count;
+            OctulipEcsSystemFunc func;
+            std::atomic<size_t>* rem;
         };
-        task.arg      = &c;
-        task.task_id  = tid++;
-        rt->submit(task, octulip::core::WorkStealingRuntime::kRoundRobin);
-    }
+        std::vector<ChunkCtx> contexts;
+        contexts.reserve(num_tasks);
 
-    // 4) Bitis bekleme (SystemDispatcher ile ayni senkron sozlesmesi)
-    while (remaining_tasks.load(std::memory_order_acquire) > 0) {
-        octulip::core::cpu_relax();
+        // 2) Chunk context'lerini uret (bank sinirlarina sadik, stride=csz).
+        {
+            size_t rem = arena->component_count;
+            for (octulip::core::BankPayload* bank : arena->banks) {
+                if (rem == 0) break;
+                auto* base = reinterpret_cast<uint8_t*>(bank->data);
+                const size_t in_bank = std::min(rem, per_bank);
+                for (size_t off = 0; off < in_bank; off += chunk) {
+                    const size_t cnt = std::min(chunk, in_bank - off);
+                    contexts.emplace_back(base + off * csz,
+                                          static_cast<uint32_t>(cnt),
+                                          func,
+                                          &remaining_tasks);
+                }
+                rem -= in_bank;
+            }
+        }
+
+        // 3) Dagitim: round-robin, worker'lar arasi adil yuk.
+        uint64_t tid = 0;
+        for (ChunkCtx& c : contexts) {
+            octulip::core::OctulipTask task;
+            task.fn = [](void* arg, uint32_t worker_id) {
+                auto* cx = static_cast<ChunkCtx*>(arg);
+                cx->func(cx->data, cx->count, worker_id);
+                cx->rem->fetch_sub(1, std::memory_order_release);
+            };
+            task.arg      = &c;
+            task.task_id  = tid++;
+            if (!rt->submit(task, octulip::core::WorkStealingRuntime::kRoundRobin)) {
+                remaining_tasks.fetch_sub(1, std::memory_order_release);
+            }
+        }
+
+        // 4) Bitis bekleme (SystemDispatcher ile ayni senkron sozlesmesi)
+        while (remaining_tasks.load(std::memory_order_acquire) > 0) {
+            octulip::core::cpu_relax();
+        }
+    } catch (...) {
+        return;
     }
 }
 
@@ -883,7 +853,7 @@ OCTULIP_API bool octulip_core_engine_get_summary(OctulipCoreEngineHandle engine,
     out_summary->sample_count        = sum.sample_count;
     out_summary->persisted_samples   = eng->telemetry().persisted_count();
     out_summary->dropped_samples     = eng->telemetry().dropped_count();
-    out_summary->active_bandit_arm   = eng->bandit().last_arm();
+    out_summary->active_bandit_arm   = eng->active_bandit_arm();
     out_summary->active_chunk_size   = profile.ecs_chunk_size;
     out_summary->memory_locked       = eng->is_memory_locked() ? 1 : 0;
     out_summary->arena_backed        = eng->is_arena_backed() ? 1 : 0;

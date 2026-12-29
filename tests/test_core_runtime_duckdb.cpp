@@ -424,6 +424,98 @@ int run_extended_branch_tests() {
         expect(!bridge.vss_hnsw_enabled(), "vss disabled after stop");
     }
 
+    // 14. Regression: shutdown-after-acquire safety & active_bandit_arm / is_running
+    {
+        CoreEngineConfig cfg;
+        cfg.requested_workers = 1;
+        cfg.initial_slab_banks_per_pool = 2;
+        cfg.enable_crash_protection = false;
+        cfg.enable_rt_guard = false;
+        cfg.duckdb.db_path = ":memory:";
+        cfg.duckdb.memory_limit = "64MB";
+        cfg.duckdb.ring_capacity = 8;
+        cfg.duckdb.flush_batch_size = 2;
+        cfg.duckdb.idle_sleep_ms = 1;
+
+        CoreRuntimeEngine engine(cfg);
+        expect(engine.initialize(), "reg14 initialize");
+        expect(engine.work_runtime().is_running(), "reg14 worker runtime is_running");
+        expect(engine.active_bandit_arm() == 1, "reg14 initial active_bandit_arm");
+
+        uint8_t actual_pool = 0xFF;
+        auto* slab = engine.acquire_slab(0, &actual_pool);
+        expect(slab != nullptr && actual_pool < core::POOL_COUNT, "reg14 acquire_slab before shutdown");
+
+        // Non-finite latency input is clamped safely.
+        engine.record_epoch_telemetry(std::numeric_limits<float>::quiet_NaN(), 0);
+        engine.record_epoch_telemetry(-5.0f, 0);
+
+        engine.shutdown();
+        expect(!engine.is_arena_backed(), "reg14 not arena backed after shutdown");
+        expect(engine.acquire_slab(0) == nullptr, "reg14 acquire_slab after shutdown returns null");
+        engine.release_slab(actual_pool, slab); // must be safe no-op after shutdown
+        engine.shutdown();
+    }
+
+    // 15. Regression: multi-pool quarantine reroute (2 pools quarantined, healthy neighbor succeeds)
+    {
+        CoreEngineConfig cfg;
+        cfg.requested_workers = 1;
+        cfg.initial_slab_banks_per_pool = 2;
+        cfg.enable_crash_protection = false;
+        cfg.enable_rt_guard = false;
+        cfg.duckdb.db_path = ":memory:";
+        cfg.duckdb.memory_limit = "64MB";
+        cfg.duckdb.ring_capacity = 8;
+
+        CoreRuntimeEngine engine(cfg);
+        expect(engine.initialize(), "reg15 initialize");
+        // Quarantine target pool 2 and unrelated pool 7; neighbor of 2 must still succeed.
+        expect(engine.inspect_and_defend_pool(2, true), "reg15 quarantine pool 2");
+        expect(engine.inspect_and_defend_pool(7, true), "reg15 quarantine pool 7");
+
+        uint8_t routed = 0xFF;
+        auto* slab = engine.acquire_slab(2, &routed);
+        expect(slab != nullptr && routed != 2 && routed != 7 && !engine.is_pool_quarantined(routed),
+               "reg15 reroutes around quarantined target with unrelated pool quarantined");
+        if (slab) engine.release_slab(routed, slab);
+
+        // Also quarantine one neighbor (pool 0); remaining healthy neighbor (3 or 6) must succeed.
+        expect(engine.inspect_and_defend_pool(0, true), "reg15 quarantine neighbor pool 0");
+        uint8_t routed2 = 0xFF;
+        auto* slab2 = engine.acquire_slab(2, &routed2);
+        expect(slab2 != nullptr && routed2 != 2 && routed2 != 0 && !engine.is_pool_quarantined(routed2),
+               "reg15 reroutes to remaining healthy neighbor");
+        if (slab2) engine.release_slab(routed2, slab2);
+
+        engine.shutdown();
+    }
+
+    // 16. Regression: flush_batch_size=0 does not deadlock on stop
+    {
+        storage::DuckDBBridgeConfig cfg;
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = "64MB";
+        cfg.ring_capacity = 8;
+        cfg.flush_batch_size = 0;
+        cfg.idle_sleep_ms = 1;
+
+        storage::DuckDBTelemetryBridge bridge(cfg);
+        expect(bridge.start(), "reg16 flush_batch_size=0 start");
+        for (uint64_t i = 0; i < 3; ++i) {
+            storage::TelemetrySample s{};
+            s.timestamp_ns = 1000 + i;
+            expect(bridge.push_sample(s), "reg16 push sample");
+        }
+        bridge.stop();
+#if OCTULIP_HAS_DUCKDB_C_API
+        expect(bridge.persisted_count() == 3, "reg16 persisted 3 samples without deadlock");
+#else
+        expect(bridge.persisted_count() == 0, "reg16 no fake persist without duckdb c api");
+#endif
+        expect(bridge.failed_flush_count() == 0, "reg16 zero failed flushes");
+    }
+
     return failures == 0 ? 0 : 30;
 }
 

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.3.1)'
+        description: 'Release tag (e.g. v2.4.0)'
         required: false
-        default: 'v2.3.1'
+        default: 'v2.4.0'
 
 permissions:
   contents: write
@@ -25,32 +25,15 @@ jobs:
         include:
           - arch: x86_64
             runner: ubuntu-24.04
-            duckdb_pattern: release_linux_amd64
           - arch: aarch64
             runner: ubuntu-24.04-arm
-            duckdb_pattern: "*arm64*"
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
-
-      - name: Install DuckDB
-        run: |
-          set -euo pipefail
-          curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "${{ matrix.duckdb_pattern }}" -o -name "*aarch64*" \) -print -quit)
-          if [ -n "$DUCKDB_DIR" ]; then
-            sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/ || true
-            sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/ || true
-            sudo ldconfig
-          else
-            echo "DuckDB shared libs not found for ${{ matrix.arch }}; continuing without optional DuckDB C API"
-          fi
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-deps
 
       - name: Configure & Build (Release)
         run: |

@@ -91,25 +91,6 @@ target_link_libraries(octulip_one_shot_bench PRIVATE
 )
 
 set(MUJOCO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/mujoco")
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/octulip_mujoco_bench.cpp")
-add_executable(octulip_mujoco_bench octulip_mujoco_bench.cpp)
-target_include_directories(octulip_mujoco_bench PRIVATE
-    ${concurrentqueue_SOURCE_DIR}
-    ${MUJOCO_DIR}/include
-)
-target_link_libraries(octulip_mujoco_bench PRIVATE
-    ${MUJOCO_DIR}/lib/mujoco.lib
-    mimalloc-static
-    concurrentqueue
-    spdlog::spdlog
-    psapi
-)
-target_compile_options(octulip_mujoco_bench PRIVATE -O3 -march=native -Wall -Wextra)
-add_custom_command(TARGET octulip_mujoco_bench POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${MUJOCO_DIR}/bin/mujoco.dll" $<TARGET_FILE_DIR:octulip_mujoco_bench>
-)
-endif()
 
 # --- HFT Limit Order Book Benchmark ---
 # NOT: Benchmark'lar ABOVE_NORMAL oncelik ve busy-spin kullanir. Windows arayuzunun
@@ -130,17 +111,6 @@ else()
     target_link_libraries(octulip_hft_lob_bench PRIVATE pthread)
 endif()
 target_compile_options(octulip_hft_lob_bench PRIVATE -O3 -march=native -Wall -Wextra)
-
-# --- Isolated Sparse vs Dense LOB Benchmark (Linear vs 2L Bitmap) ---
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/octulip_sparse_lob_bench.cpp")
-add_executable(octulip_sparse_lob_bench octulip_sparse_lob_bench.cpp)
-if(WIN32)
-    target_link_libraries(octulip_sparse_lob_bench PRIVATE psapi)
-else()
-    target_link_libraries(octulip_sparse_lob_bench PRIVATE pthread)
-endif()
-target_compile_options(octulip_sparse_lob_bench PRIVATE -O3 -march=native -Wall -Wextra)
-endif()
 
 # --- Octulip ECS vs EnTT v3.16.0 vs Flecs v4.2.0 ---
 add_executable(octulip_ecs_vs_entt_flecs octulip_ecs_vs_entt_flecs.cpp)

@@ -157,6 +157,10 @@ public:
             const DWORD low  = static_cast<DWORD>(static_cast<uint64_t>(total_bytes) & 0xFFFFFFFFULL);
             hmap = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
                                       high, low, os_name.c_str());
+            if (hmap && GetLastError() == ERROR_ALREADY_EXISTS) {
+                CloseHandle(hmap);
+                hmap = nullptr;
+            }
         } else {
             const DWORD access = (mode == ShmMode::AttachReadOnly) ? FILE_MAP_READ : FILE_MAP_ALL_ACCESS;
             hmap = OpenFileMappingA(access, FALSE, os_name.c_str());
@@ -174,7 +178,7 @@ public:
 #else
         int fd = -1;
         if (mode == ShmMode::OwnerCreate) {
-            fd = shm_open(os_name.c_str(), O_CREAT | O_RDWR, 0600);
+            fd = shm_open(os_name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
             if (fd < 0) return false;
             if (ftruncate(fd, static_cast<off_t>(total_bytes)) != 0) {
                 ::close(fd);
@@ -227,12 +231,12 @@ public:
             hdr->ready_flag.store(0, std::memory_order_release);
         } else {
             const bool valid =
+                (hdr->ready_flag.load(std::memory_order_acquire) == 1u) &&
                 (hdr->magic == kShmMagic) &&
                 (hdr->version == kShmVersion) &&
                 (hdr->header_bytes == sizeof(ShmHeader)) &&
                 (hdr->payload_bytes >= payload_bytes) &&
-                (hdr->layout_hash == layout_hash) &&
-                (hdr->ready_flag.load(std::memory_order_acquire) == 1u);
+                (hdr->layout_hash == layout_hash);
             if (!valid) {
                 unlink_on_close_ = false;
                 close();
@@ -261,7 +265,7 @@ public:
         const auto* hdr = reinterpret_cast<const ShmHeader*>(base_);
         const uint64_t hb = hdr->heartbeat_ns.load(std::memory_order_acquire);
         if (hb == 0) return false;
-        return (now_ns >= hb) && ((now_ns - hb) <= max_stale_ns);
+        return (now_ns < hb) || ((now_ns - hb) <= max_stale_ns);
     }
 
     void close() noexcept {

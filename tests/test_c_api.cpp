@@ -79,6 +79,32 @@ TEST(CApi, PacketPushPopInOrder) {
     octulip_destroy(engine);
 }
 
+TEST(CApi, PacketPushPopFull48BytesRoundTrip) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+
+    OctulipHandle engine = octulip_create();
+    ASSERT_NE(engine, nullptr);
+
+    OctulipPacket p{};
+    p.x = 1.0f; p.y = 2.0f; p.z = 3.0f; p.w = 4.0f;
+    p.vx = 5.0f; p.vy = 6.0f; p.vz = 7.0f; p.vw = 8.0f;
+    p.payload[0] = 9.0f; p.payload[1] = 10.0f; p.payload[2] = 11.0f; p.payload[3] = 12.0f;
+    p.id = 1;
+    p.channel = 0x12345678u;
+    p.flags = 0xA5u;
+    for (uint8_t i = 0; i < 7; ++i) {
+        p.reserved[i] = static_cast<uint8_t>(0x10u + i);
+    }
+    ASSERT_TRUE(octulip_push_packet(engine, &p));
+
+    OctulipPacket out{};
+    std::memset(&out, 0xCC, sizeof(out));
+    ASSERT_TRUE(octulip_pop_packet(engine, &out));
+    EXPECT_EQ(std::memcmp(&out, &p, sizeof(OctulipPacket)), 0);
+
+    octulip_destroy(engine);
+}
+
 // ---------------------------------------------------------------------------
 // Sprint 12: Hibrit SQL routing (DuckDB seçimi)
 // ---------------------------------------------------------------------------
@@ -203,6 +229,32 @@ TEST(OctulipEcsDispatch, RealDataChunkedDispatch) {
     // En az 2 farkli worker dokundu (8 worker'da genelde hepsi)
     EXPECT_GE(std::popcount(g_ecs_worker_mask.load()), 2u);
 
+    octulip_ecs_destroy_registry(ecs);
+    octulip_engine_destroy(eng);
+}
+
+TEST(CApi, EcsDispatchOnUnstartedRuntimeReturnsImmediately) {
+    ASSERT_TRUE(octulip_verify_license("OCTU-LIP-TEST-0001-0002-0003-0004"));
+
+    OctulipEngineHandle eng = octulip_engine_create();
+    ASSERT_NE(eng, nullptr);
+    ASSERT_TRUE(octulip_engine_init(eng));
+    OctulipEcsHandle ecs = octulip_ecs_create_registry(eng);
+    ASSERT_NE(ecs, nullptr);
+
+    const uint64_t id = octulip_ecs_create_entity(ecs, 0);
+    ASSERT_NE(id, 0u);
+    const float pos[3] = {1.0f, 2.0f, 3.0f};
+    ASSERT_TRUE(octulip_ecs_set_component(ecs, id, pos, sizeof(pos)));
+
+    OctulipRuntimeHandle rt = octulip_runtime_create(2, false);
+    ASSERT_NE(rt, nullptr);
+
+    g_ecs_count.store(0);
+    octulip_ecs_dispatch_system(rt, ecs, 0, sizeof(pos), &ecs_test_system);
+    EXPECT_EQ(g_ecs_count.load(), 0u);
+
+    octulip_runtime_destroy(rt);
     octulip_ecs_destroy_registry(ecs);
     octulip_engine_destroy(eng);
 }

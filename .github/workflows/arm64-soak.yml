@@ -45,25 +45,10 @@ jobs:
           uname -a
           lscpu | grep -E "Architecture|Model name|CPU\(s\)|Thread\(s\) per core|Core\(s\) per socket" || true
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev curl
-
-      - name: Install DuckDB (arm64)
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "*arm64*" -o -name "*aarch64*" \) -print -quit)
-          if [ -n "$DUCKDB_DIR" ]; then
-            sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/
-            sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/
-            sudo ldconfig
-          else
-            echo "DuckDB arm64 shared libs not found"
-            exit 1
-          fi
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-deps
+        with:
+          install_gtest: 'false'
 
       - name: Configure
         shell: bash

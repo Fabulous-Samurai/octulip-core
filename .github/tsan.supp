@@ -3,3 +3,5 @@
 # false-positive race between operator new and pthread_mutex_lock inside DuckDB.
 race:duckdb::PhysicalResultSink::Finalize
 race:duckdb::PhysicalResultSink::GetGlobalSinkState
+# False-positive race between PipelineFinishEvent::Schedule and shared_ptr release inside uninstrumented libduckdb.so.
+race:duckdb::PipelineFinishEvent::Schedule

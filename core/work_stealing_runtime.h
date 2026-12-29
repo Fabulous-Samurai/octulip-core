@@ -54,11 +54,8 @@ template <typename T>
 class BoundedMpmcRing {
 public:
     explicit BoundedMpmcRing(size_t capacity)
-        : mask_(capacity - 1),
+        : mask_(validate_capacity(capacity) - 1),
           cells_(std::make_unique<Cell[]>(capacity)) {
-        if (!std::has_single_bit(capacity)) {
-            throw std::invalid_argument("Ring capacity must be a power of 2");
-        }
         for (size_t i = 0; i < capacity; ++i) {
             cells_[i].seq.store(static_cast<int64_t>(i), std::memory_order_relaxed);
         }
@@ -120,6 +117,13 @@ public:
     }
 
 private:
+    [[nodiscard]] static size_t validate_capacity(size_t capacity) {
+        if (capacity == 0 || !std::has_single_bit(capacity)) {
+            throw std::invalid_argument("Ring capacity must be a power of 2");
+        }
+        return capacity;
+    }
+
     struct alignas(64) Cell {
         std::atomic<int64_t> seq;
         T value;
@@ -175,19 +179,28 @@ public:
 
     [[nodiscard]] const std::vector<uint32_t>& core_map() const noexcept { return core_map_; }
 
+    [[nodiscard]] bool is_running() const noexcept {
+        return running_.load(std::memory_order_acquire);
+    }
+
     void start() {
         if (started_.exchange(true, std::memory_order_acq_rel)) return;
         running_.store(true, std::memory_order_release);
-        for (uint32_t i = 0; i < workers_.size(); ++i) {
-            workers_[i] = std::jthread([this, i]() {
-                if (pin_cores_) {
-                    pin_worker(i);
-                }
-                if (boost_worker_priority_) {
-                    boost_this_worker();
-                }
-                worker_main(i);
-            });
+        try {
+            for (uint32_t i = 0; i < workers_.size(); ++i) {
+                workers_[i] = std::jthread([this, i]() {
+                    if (pin_cores_) {
+                        pin_worker(i);
+                    }
+                    if (boost_worker_priority_) {
+                        boost_this_worker();
+                    }
+                    worker_main(i);
+                });
+            }
+        } catch (...) {
+            stop();
+            throw;
         }
     }
 
@@ -217,9 +230,17 @@ public:
     // =======================================================================
     bool wait_idle(uint64_t timeout_ns = 0) noexcept {
         namespace ch = std::chrono;
-        const auto deadline = (timeout_ns == 0)
-            ? ch::steady_clock::time_point::max()
-            : ch::steady_clock::now() + ch::nanoseconds(timeout_ns);
+        ch::steady_clock::time_point deadline = ch::steady_clock::time_point::max();
+        if (timeout_ns != 0) {
+            const auto now = ch::steady_clock::now();
+            const auto remaining = ch::steady_clock::time_point::max() - now;
+            const uint64_t max_ns = (remaining.count() > 0)
+                ? static_cast<uint64_t>(ch::duration_cast<ch::nanoseconds>(remaining).count())
+                : uint64_t{0};
+            const uint64_t clamped_ns = std::min(timeout_ns, max_ns);
+            deadline = now + ch::duration_cast<ch::steady_clock::duration>(
+                                 ch::nanoseconds(clamped_ns));
+        }
 
         const auto n = static_cast<uint32_t>(workers_.size());
 
@@ -252,8 +273,8 @@ public:
         }
     }
 
-    void submit(const OctulipTask& task, uint32_t worker_id) {
-        if (workers_.empty()) return;
+    bool submit(const OctulipTask& task, uint32_t worker_id = kRoundRobin) noexcept {
+        if (workers_.empty() || !running_.load(std::memory_order_acquire)) return false;
         if (worker_id >= workers_.size()) {
             const uint32_t ticket = next_worker_.fetch_add(1, std::memory_order_relaxed);
             worker_id = pow2_workers_
@@ -264,12 +285,12 @@ public:
         // Increment before ring.push() release-store so workers cannot decrement first.
         in_flight_.fetch_add(1, std::memory_order_relaxed);
         for (int spins = 0;; ++spins) {
-            if (ring.push(task)) {
-                return;
-            }
             if (!running_.load(std::memory_order_acquire)) {
                 in_flight_.fetch_sub(1, std::memory_order_release);
-                return;
+                return false;
+            }
+            if (ring.push(task)) {
+                return true;
             }
             if (spins < 64) {
                 for (int i = 0; i < 16; ++i) cpu_relax();

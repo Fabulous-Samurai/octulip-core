@@ -57,22 +57,14 @@ public:
     };
 
     explicit ChaseLevDeque(size_t capacity = DEFAULT_CAPACITY)
-        : buffer_mask_(capacity - 1),
+        : buffer_mask_(validate_capacity(capacity) - 1),
           owned_buffer_(std::make_unique<Cell[]>(capacity)),
-          buffer_(owned_buffer_.get()) {
-        if (!std::has_single_bit(capacity)) {
-            throw std::invalid_argument("Capacity must be a power of 2");
-        }
-    }
+          buffer_(owned_buffer_.get()) {}
 
     // Non-owning constructor for zero-heap arena-backed deques (e.g. PinnedMemoryArena).
     explicit ChaseLevDeque(std::span<Cell> external_buffer)
-        : buffer_mask_(external_buffer.size() - 1),
-          buffer_(external_buffer.data()) {
-        if (external_buffer.empty() || !std::has_single_bit(external_buffer.size())) {
-            throw std::invalid_argument("External buffer size must be a power of 2");
-        }
-    }
+        : buffer_mask_(validate_capacity(external_buffer.size()) - 1),
+          buffer_(external_buffer.data()) {}
 
     ~ChaseLevDeque() = default;
 
@@ -161,6 +153,13 @@ public:
     }
 
 private:
+    [[nodiscard]] static size_t validate_capacity(size_t capacity) {
+        if (capacity == 0 || !std::has_single_bit(capacity)) {
+            throw std::invalid_argument("Capacity must be a power of 2");
+        }
+        return capacity;
+    }
+
     const size_t buffer_mask_;
     const std::unique_ptr<Cell[]> owned_buffer_;
     Cell* const buffer_;

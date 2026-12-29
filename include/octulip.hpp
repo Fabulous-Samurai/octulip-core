@@ -39,6 +39,10 @@ public:
         return is_initialized_;
     }
 
+    [[nodiscard]] bool is_initialized() const noexcept {
+        return is_initialized_;
+    }
+
     // --- 1. VERİ BESLEME (FEED) ---
     template <typename T>
     requires (sizeof(T) <= core::BankPayload::USABLE_DATA_SIZE)

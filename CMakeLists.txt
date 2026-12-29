@@ -208,14 +208,6 @@ if(OCTULIP_ENABLE_TRACY)
   target_compile_definitions(octulip_compiler_flags INTERFACE TRACY_ENABLE)
   target_link_libraries(octulip_compiler_flags INTERFACE Tracy::TracyClient)
   message(STATUS "Tracy Profiler aktif (TRACY_ENABLE=ON, on-demand, localhost-only)...")
-
-  add_executable(octulip_tracy_e2e_demo examples/octulip_tracy_e2e_demo.cpp)
-  target_include_directories(octulip_tracy_e2e_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(octulip_tracy_e2e_demo PRIVATE octulip_compiler_flags)
-  if(WIN32)
-    target_link_libraries(octulip_tracy_e2e_demo PRIVATE winmm)
-  endif()
-  set_target_properties(octulip_tracy_e2e_demo PROPERTIES CXX_STANDARD 26 CXX_STANDARD_REQUIRED ON)
 endif()
 
 
@@ -255,8 +247,6 @@ if(OCTULIP_ENABLE_LICENSING AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/security
   message(STATUS "security/license_manager.hpp not found; building open-core mode (OCTULIP_ENABLE_LICENSING=OFF)")
   set(OCTULIP_ENABLE_LICENSING OFF CACHE BOOL "Enable commercial LicenseManager in C-API" FORCE)
 endif()
-
-option(OCTULIP_BUILD_GPU "Include simulated GPU dispatcher in C-API" ON)
 
 # Zero-dependency header-only core target (for downstream robotics / ROS 2 / C++ consumers)
 add_library(octulip_core INTERFACE)
@@ -316,7 +306,6 @@ endif()
 target_compile_definitions(octulip PRIVATE OCTULIP_BUILD_SHARED)
 target_compile_definitions(octulip PRIVATE
     OCTULIP_ENABLE_LICENSING=$<IF:$<BOOL:${OCTULIP_ENABLE_LICENSING}>,1,0>
-    OCTULIP_BUILD_GPU=$<IF:$<BOOL:${OCTULIP_BUILD_GPU}>,1,0>
 )
 
 target_compile_definitions(octulip INTERFACE OCTULIP_USE_SHARED)
@@ -342,10 +331,6 @@ target_link_libraries(octulip
 if(WIN32)
 
   target_link_libraries(octulip PUBLIC powrprof)
-
-  if(OCTULIP_BUILD_GPU)
-    target_compile_definitions(octulip PUBLIC VK_USE_PLATFORM_WIN32_KHR)
-  endif()
 
 endif()
 
@@ -389,16 +374,12 @@ install(FILES c_api/octulip_rt.h     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/oct
 
 install(FILES c_api/octulip_ai.h     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip)
 
-install(FILES c_api/maestro_abi.h    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip OPTIONAL)
-
 install(FILES
     c_api/octulip_c_api.h
     c_api/octulip_rt.h
     c_api/octulip_ai.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/c_api
 )
-
-install(FILES c_api/maestro_abi.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/c_api OPTIONAL)
 
 install(DIRECTORY backend/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/backend    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 
@@ -635,17 +616,11 @@ if(BUILD_TESTING AND GTest_FOUND)
 
   octulip_test(SecureCell        tests/test_secure_cell.cpp)
 
-  octulip_test_hwy(Obfuscation   tests/test_obfuscation.cpp)
-
 
 
   # --- Koloni sistemleri ---
 
-  octulip_test(Hypercube         tests/test_hypercube.cpp)
-
   octulip_test(AtomicSupervisor  tests/test_atomic_supervisor.cpp)
-
-  octulip_test(TrenchWarfare     tests/test_trench_warfare.cpp)
 
   octulip_test(CellularAllocator tests/test_cellular_allocator.cpp)
 
@@ -692,14 +667,6 @@ if(BUILD_TESTING AND GTest_FOUND)
 
   # --- Yetim sprint testleri ---
 
-  octulip_test_plain(Sprint4Simd tests/sprint4_simd_tests.cpp
-
-      simd/vector_ops.cpp simd/tensor_ops.cpp)
-
-  octulip_test_plain(Sprint5Inference tests/sprint5_inference_pipeline.cpp
-
-      simd/tensor_ops.cpp simd/vector_ops.cpp)
-
   octulip_test_plain(Sprint7Ecs  tests/sprint7_ecs_tests.cpp)
 
   octulip_test_plain(Sprint8SecureCell tests/sprint8_test_secure_cell.cpp)
@@ -721,8 +688,6 @@ if(BUILD_TESTING AND GTest_FOUND)
   octulip_test(AdaptiveAllocator tests/test_adaptive_allocator.cpp)
 
   octulip_test(TieredMemory      tests/test_tiered_memory.cpp)
-
-  octulip_test_hwy(HeterogeneousDispatcher tests/test_heterogeneous_dispatcher.cpp)
 
   octulip_test(CoverageGaps      tests/test_coverage_gaps.cpp)
   target_compile_definitions(test_CoverageGaps PRIVATE OCTULIP_ENABLE_KEYGEN=1)
@@ -794,13 +759,13 @@ if(BUILD_TESTING AND GTest_FOUND)
     set_tests_properties(PetalSlab PROPERTIES LABELS "fast")
   endif()
   foreach(_fast_t
-      CAPI RtGuard Bandit SIMDMath SecureCell Obfuscation
-      Hypercube AtomicSupervisor TrenchWarfare CellularAllocator SentinelTCell
+      CAPI RtGuard Bandit SIMDMath SecureCell
+      AtomicSupervisor CellularAllocator SentinelTCell
       CoreStats FractalEcs BloomFilter GpuDispatch V140Consolidation
-      AdaptiveAllocator TieredMemory HeterogeneousDispatcher
+      AdaptiveAllocator TieredMemory
       CoverageGaps SecurityModels SecurityHTTPServer SecurityWSBridge SecurityCliCapi ShmIpc
       sprint1_verification sprint2_supervisor_tests
-      Sprint4Simd Sprint5Inference Sprint7Ecs Sprint8SecureCell Sprint9Reorder
+      Sprint7Ecs Sprint8SecureCell Sprint9Reorder
       OctulipCore HybridStorage)
     if(TEST ${_fast_t})
       set_tests_properties(${_fast_t} PROPERTIES LABELS "fast")
@@ -970,88 +935,5 @@ if(OCTULIP_EXT_FLIGHT_TELEMETRY)
   else()
     message(STATUS "extensions/flight_telemetry not present (public octulip-core); skipping.")
   endif()
-endif()
-
-
-
-
-
-# ---------------------------------------------------------------------------
-
-# 8. BACH NEURO-SYMBOLIC ENGINE & ZIG CLI
-
-#    Vowpal Wabbit, FAISS ve Stockfish kaldırıldı; yerine kendi Maestro
-
-#    (Alpha-Beta + Petri Net + LinUCB) ve Harmonics (Mamba+RWKV) motorumuz kondu.
-
-# ---------------------------------------------------------------------------
-
-option(OCTULIP_BUILD_BACH "Build Bach Neuro-Symbolic Engine & Tools" ON)
-
-
-
-if(OCTULIP_BUILD_BACH)
-
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ai/bach_bridge.cpp")
-
-    add_library(bach_core STATIC ai/bach_bridge.cpp)
-
-    target_include_directories(bach_core PUBLIC
-
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
-
-        ${CMAKE_CURRENT_SOURCE_DIR}/c_api
-
-        ${CMAKE_CURRENT_SOURCE_DIR}/ai
-
-    )
-
-    target_link_libraries(bach_core PUBLIC
-
-        octulip
-
-        octulip_compiler_flags
-
-        ${HWY_TARGET}
-
-    )
-
-  endif()
-
-
-  find_program(ZIG_EXECUTABLE zig)
-
-  if(ZIG_EXECUTABLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/bach_cli.zig")
-
-    add_custom_target(bach_cli ALL
-
-        COMMAND ${ZIG_EXECUTABLE} build-exe
-
-                ${CMAKE_CURRENT_SOURCE_DIR}/tools/bach_cli.zig
-
-                -I${CMAKE_CURRENT_SOURCE_DIR}/c_api
-
-                -I${CMAKE_CURRENT_SOURCE_DIR}/include
-
-                -O ReleaseFast
-
-                --name bach
-
-        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-
-        COMMENT "Zig ile tek binary bach CLI + Overture Diyagram Motoru derleniyor..."
-
-        VERBATIM
-
-    )
-
-    if(TARGET bach_core)
-
-      add_dependencies(bach_cli bach_core)
-
-    endif()
-
-  endif()
-
 endif()
 

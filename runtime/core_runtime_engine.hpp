@@ -29,6 +29,7 @@
 #include <atomic>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -73,7 +74,7 @@ class CoreRuntimeEngine {
     CoreRuntimeEngine& operator=(const CoreRuntimeEngine&) = delete;
 
     [[nodiscard]] bool initialize() {
-        if (initialized_) return true;
+        if (initialized_.load(std::memory_order_acquire)) return true;
 
         if (cfg_.enable_crash_protection) {
             backend::install_crash_protection();
@@ -153,12 +154,12 @@ class CoreRuntimeEngine {
             return false;
         }
 
-        initialized_ = true;
+        initialized_.store(true, std::memory_order_release);
         return true;
     }
 
     void shutdown() {
-        if (!initialized_) return;
+        if (!initialized_.exchange(false, std::memory_order_acq_rel)) return;
         if (runtime_) {
             runtime_->wait_idle(0);
             runtime_->stop();
@@ -172,8 +173,8 @@ class CoreRuntimeEngine {
             telemetry_->stop();
             telemetry_.reset();
         }
+        supervisor_.reset();
         pinned_arena_.emergency_release();
-        initialized_ = false;
     }
 
     void submit(const core::OctulipTask& task,
@@ -253,20 +254,25 @@ class CoreRuntimeEngine {
 
     [[nodiscard]] core::BankPayload* acquire_slab(uint8_t preferred_pool,
                                                   uint8_t* actual_pool_out = nullptr) noexcept {
+        if (!initialized_.load(std::memory_order_acquire)) return nullptr;
+        std::scoped_lock lock(state_mutex_);
         const uint8_t routed = route_optimal_pool(preferred_pool);
         if (actual_pool_out) *actual_pool_out = routed;
-        std::scoped_lock lock(state_mutex_);
         if (is_pool_quarantined(routed)) return nullptr;
         return supervisor_.grant_slab_slot(routed);
     }
 
     void release_slab(uint8_t pool_id, core::BankPayload* bank) noexcept {
+        if (!initialized_.load(std::memory_order_acquire)) return;
         supervisor_.return_slab_slot(pool_id, bank);
     }
 
     void record_epoch_telemetry(float observed_p99_us,
                                 uint16_t alloc_misses = 0) noexcept {
-        if (!initialized_ || !telemetry_ || !runtime_) return;
+        if (!initialized_.load(std::memory_order_acquire) || !telemetry_ || !runtime_) return;
+
+        observed_p99_us =
+            (std::isfinite(observed_p99_us) && observed_p99_us > 0.0f) ? observed_p99_us : 0.0f;
 
         const core::RuntimeStats st = runtime_->get_stats();
         uint64_t active_slabs = 0;
@@ -311,9 +317,13 @@ class CoreRuntimeEngine {
             has_prev_ctx_ = true;
             sample.sentinel_isolations = sentinel_isolations_;
             sample.bandit_arm = static_cast<int32_t>(current_arm_);
+            telemetry_->push_sample(sample);
         }
+    }
 
-        telemetry_->push_sample(sample);
+    [[nodiscard]] int32_t active_bandit_arm() const noexcept {
+        std::scoped_lock lock(state_mutex_);
+        return has_prev_ctx_ ? bandit_.last_arm() : static_cast<int32_t>(current_arm_);
     }
 
     [[nodiscard]] TuningProfile active_tuning_profile() const noexcept {
@@ -335,7 +345,9 @@ class CoreRuntimeEngine {
     [[nodiscard]] ai::LinUcbBandit& bandit() noexcept { return bandit_; }
     [[nodiscard]] const colony::SentinelTCell<core::POOL_COUNT>& sentinel() const noexcept { return sentinel_; }
     [[nodiscard]] bool is_memory_locked() const noexcept { return pinned_arena_.is_locked(); }
-    [[nodiscard]] bool is_arena_backed() const noexcept { return initialized_ && supervisor_.is_arena_backed(); }
+    [[nodiscard]] bool is_arena_backed() const noexcept {
+        return initialized_.load(std::memory_order_acquire) && supervisor_.is_arena_backed();
+    }
     [[nodiscard]] uint16_t sentinel_isolations() const noexcept {
         std::scoped_lock lock(state_mutex_);
         return sentinel_isolations_;
@@ -351,6 +363,7 @@ class CoreRuntimeEngine {
     }
 
     void cleanup_failed_initialize() {
+        initialized_.store(false, std::memory_order_release);
         if (runtime_) {
             runtime_->stop();
             runtime_.reset();
@@ -363,12 +376,12 @@ class CoreRuntimeEngine {
             octulip_rt_clock_end(rt_start_ovh_, &rt_end_ovh_, &rt_diag_);
             octulip_rt_process_exit();
         }
+        supervisor_.reset();
         pinned_arena_.emergency_release();
-        initialized_ = false;
     }
 
     CoreEngineConfig cfg_;
-    bool initialized_{false};
+    std::atomic<bool> initialized_{false};
     mutable std::mutex state_mutex_;
 
     backend::PinnedMemoryArena pinned_arena_;

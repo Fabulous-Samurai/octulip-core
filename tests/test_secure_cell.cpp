@@ -37,6 +37,7 @@ TEST(SecurityTest, HardwareAesEncryptionDecryption) {
 
   // Veri başına geldiğinde birebir aynı olmalı
   EXPECT_EQ(packet.id, original.id);
+  EXPECT_EQ(packet.channel, original.channel);
   EXPECT_FLOAT_EQ(packet.x, original.x);
   EXPECT_FLOAT_EQ(packet.y, original.y);
   EXPECT_FLOAT_EQ(packet.z, original.z);

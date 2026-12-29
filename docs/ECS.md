@@ -8,8 +8,8 @@ The data pointer your system receives points directly into bank memory.No stagin
 
 C++ usage
 // SetupOctulipEngineHandle engine = octulip_engine_create();octulip_engine_init(engine);OctulipEcsHandle ecs = octulip_ecs_create_registry(engine);// Entities + components (stride locked on first write)uint64_t e = octulip_ecs_create_entity(ecs, 0);const float pos[3] = { x, y, z };octulip_ecs_set_component(ecs, e, pos, sizeof(pos));// Parallel system — blocks until all chunks completeoctulip_ecs_dispatch_system(runtime, ecs, 0, 12, MoveObjectsSystem);void MoveObjectsSystem(void* data, uint32_t count, uint32_t worker_id) {    auto* p = static_cast<float*>(data);    for (uint32_t i = 0; i < count; ++i) {        p[i*3+0] += vx; p[i*3+1] += vy; p[i*3+2] += vz;    }}
-C# usage (Unity)
-See Unity/Samples~/EcsDispatchDemo/EcsDispatchDemo.cs in the package.Summary:
+C# usage (P/Invoke)
+Use the C ABI (`octulip_ecs_dispatch_system`) from a P/Invoke wrapper:
 
 octulip.EcsDispatch(ecs, pool: 0, componentSize: 12, MoveSystem);[AOT.MonoPInvokeCallback(typeof(Octulip.Bridge.EcsSystemDelegate))]static void MoveSystem(IntPtr data, uint count, uint workerId) {    unsafe {        float* p = (float*)data;        for (uint i = 0; i < count; ++i) { /* ... */ }    }}
 Unity requires "Allow 'unsafe' Code" enabled (Project Settings > Player).

@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   genmc-rc11:
-    name: GenMC (RC11 · Seqlock & SPSC)
+    name: GenMC (RC11 · Seqlock, SPSC & ChaseLev)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -44,7 +44,7 @@ jobs:
           sudo cmake --install /tmp/genmc-build
           genmc --version
 
-      - name: Verify Seqlock and SpscRing under RC11
+      - name: Verify Seqlock, SpscRing, and ChaseLev under RC11
         shell: bash
         run: |
           set -euo pipefail
@@ -52,4 +52,6 @@ jobs:
           genmc -rc11 -- verify/genmc_seqlock.cpp
           echo "=== GenMC [RC11]: verify/genmc_spsc.cpp ==="
           genmc -rc11 -- verify/genmc_spsc.cpp
+          echo "=== GenMC [RC11]: verify/genmc_chase_lev.cpp ==="
+          genmc -rc11 -- verify/genmc_chase_lev.cpp
           echo "=== GENMC RC11 VERIFICATION PASSED ==="

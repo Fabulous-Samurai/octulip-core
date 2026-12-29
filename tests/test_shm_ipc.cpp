@@ -136,7 +136,35 @@ TEST(ShmIpc, ArenaLayoutHashAndHeartbeat) {
     EXPECT_TRUE(reader.is_readonly());
     EXPECT_EQ(reader.payload_data(), nullptr);
     EXPECT_TRUE(reader.is_owner_alive(1'000'500ULL, 10'000ULL));
+    EXPECT_TRUE(reader.is_owner_alive(999'900ULL, 10'000ULL)); // slight clock skew
     EXPECT_FALSE(reader.is_owner_alive(2'000'000ULL, 10'000ULL));
+}
+
+TEST(ShmIpc, OwnerCreateCollisionRejected) {
+    const std::string name = unique_shm_name("oct_arena_dup");
+    ShmArena first;
+    ASSERT_TRUE(first.open(name, 256, 0xCAFEBABE12345678ULL, ShmMode::OwnerCreate));
+    first.mark_ready();
+
+    ShmArena duplicate;
+    EXPECT_FALSE(duplicate.open(name, 256, 0xCAFEBABE12345678ULL, ShmMode::OwnerCreate));
+    EXPECT_FALSE(duplicate.is_open());
+}
+
+TEST(ShmIpc, SeqlockUnopenedGuardsAndBoundedRead) {
+    ShmSeqlockChannel<OctulipTelemetrySnapshot> unopened;
+    OctulipTelemetrySnapshot out{};
+    EXPECT_FALSE(unopened.try_read_bounded(out, 4));
+    EXPECT_EQ(unopened.read().epoch_id, 0ULL);
+
+    const std::string name = unique_shm_name("oct_seqlock_bnd");
+    ShmSeqlockChannel<OctulipTelemetrySnapshot> pub;
+    ASSERT_TRUE(pub.create(name));
+    OctulipTelemetrySnapshot s{};
+    s.epoch_id = 42ULL;
+    pub.publish(s);
+    ASSERT_TRUE(pub.try_read_bounded(out, 16));
+    EXPECT_EQ(out.epoch_id, 42ULL);
 }
 
 TEST(ShmIpc, SeqlockChannelReadOnlyInProcess) {

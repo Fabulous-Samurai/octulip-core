@@ -6,8 +6,7 @@
 // Hot path'i KESMEDEN RAM, performans ve Sentinel izolasyon metriklerini
 // DuckDB'ye aktaran asenkron kopru.
 //   - TelemetrySample : 64B standard-layout + trivially-copyable POD.
-//   - SpscRing        : std::atomic uyesi YOK; duz uint64_t indeksler +
-//                       sinirda std::atomic_ref.
+//   - SpscRing        : Lock-free std::atomic<uint64_t> head_/tail_ indeksleri.
 //   - Cold Thread     : Ayri cekirdekte duckdb_appender ile sutunsal yazim.
 // ============================================================================
 
@@ -63,7 +62,7 @@ static_assert(sizeof(TelemetrySample) == 64, "TelemetrySample 64 bayt olmalidir!
 static_assert(std::is_standard_layout_v<TelemetrySample>, "Standard-layout olmali!");
 static_assert(std::is_trivially_copyable_v<TelemetrySample>, "Trivially-copyable olmali!");
 
-// Sade SPSC halka: sinif icinde std::atomic uyesi yok
+// SPSC halka tampon: tum indeks erisimleri std::atomic<uint64_t> ile yapilir.
 template <typename T>
 class SpscRing {
     static_assert(std::is_trivially_copyable_v<T>, "Ring elemani trivially-copyable olmali!");
@@ -73,26 +72,28 @@ class SpscRing {
       slots_(normalize_capacity(capacity)) {}
 
     bool push(const T& item) noexcept {
-        const uint64_t tail = tail_;
-        if (const uint64_t head = std::atomic_ref<uint64_t>(head_).load(std::memory_order_acquire); tail - head >= slots_.size()) return false;
+        const uint64_t tail = tail_.load(std::memory_order_relaxed);
+        const uint64_t head = head_.load(std::memory_order_acquire);
+        if (tail - head >= slots_.size()) return false;
 
         slots_[tail & mask_] = item;
-        std::atomic_ref<uint64_t>(tail_).store(tail + 1, std::memory_order_release);
+        tail_.store(tail + 1, std::memory_order_release);
         return true;
     }
 
     bool pop(T& out) noexcept {
-        const uint64_t head = head_;
-        if (const uint64_t tail = std::atomic_ref<uint64_t>(tail_).load(std::memory_order_acquire); head == tail) return false;
+        const uint64_t head = head_.load(std::memory_order_relaxed);
+        const uint64_t tail = tail_.load(std::memory_order_acquire);
+        if (head == tail) return false;
 
         out = slots_[head & mask_];
-        std::atomic_ref<uint64_t>(head_).store(head + 1, std::memory_order_release);
+        head_.store(head + 1, std::memory_order_release);
         return true;
     }
 
     [[nodiscard]] bool empty() const noexcept {
-        return std::atomic_ref<const uint64_t>(head_).load(std::memory_order_acquire) ==
-            std::atomic_ref<const uint64_t>(tail_).load(std::memory_order_acquire);
+        return head_.load(std::memory_order_acquire) ==
+               tail_.load(std::memory_order_acquire);
     }
 
     private:
@@ -104,8 +105,8 @@ class SpscRing {
 
     const size_t mask_;
     std::vector<T> slots_;
-    alignas(64) uint64_t head_{0};
-    alignas(64) uint64_t tail_{0};
+    alignas(64) std::atomic<uint64_t> head_{0};
+    alignas(64) std::atomic<uint64_t> tail_{0};
 };
 
 struct DuckDBBridgeConfig {
@@ -123,7 +124,9 @@ class DuckDBTelemetryBridge {
     public:
     explicit DuckDBTelemetryBridge(DuckDBBridgeConfig cfg = {})
     : cfg_(std::move(cfg)),
-    ring_(cfg_.ring_capacity) {}
+    ring_(cfg_.ring_capacity) {
+        cfg_.flush_batch_size = std::max<uint32_t>(1, cfg_.flush_batch_size);
+    }
 
     ~DuckDBTelemetryBridge() {
         stop();
@@ -247,6 +250,10 @@ class DuckDBTelemetryBridge {
 
     [[nodiscard]] uint64_t dropped_count() const noexcept {
         return std::atomic_ref<const uint64_t>(dropped_samples_).load(std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] uint64_t failed_flush_count() const noexcept {
+        return failed_flushes_.load(std::memory_order_relaxed);
     }
 
     [[nodiscard]] bool vss_hnsw_enabled() const noexcept {
@@ -480,7 +487,7 @@ class DuckDBTelemetryBridge {
             ::SetThreadAffinityMask(::GetCurrentThread(), 1ULL << cfg_.cold_core_id);
         }
         #elif defined(__linux__)
-        if (cfg_.cold_core_id >= 0) {
+        if (cfg_.cold_core_id >= 0 && cfg_.cold_core_id < CPU_SETSIZE) {
             cpu_set_t set;
             CPU_ZERO(&set);
             CPU_SET(cfg_.cold_core_id, &set);
@@ -495,21 +502,29 @@ class DuckDBTelemetryBridge {
         try {
             std::scoped_lock db_lock(db_mutex_);
             if (!appender_) return;
+            bool append_ok = true;
             for (const auto& s : batch) {
-                duckdb_append_uint64(appender_, s.timestamp_ns);
-                duckdb_append_uint64(appender_, s.tasks_executed);
-                duckdb_append_uint64(appender_, s.tasks_stolen);
-                duckdb_append_uint64(appender_, s.failed_steals);
-                duckdb_append_uint64(appender_, s.supervisor_active_bytes);
-                duckdb_append_uint64(appender_, s.supervisor_capacity_bytes);
-                duckdb_append_uint16(appender_, s.alloc_misses);
-                duckdb_append_uint16(appender_, s.sentinel_isolations);
-                duckdb_append_int32(appender_,  s.bandit_arm);
-                duckdb_append_float(appender_,  s.p99_latency_us);
-                duckdb_append_float(appender_,  s.bandit_reward);
-                duckdb_appender_end_row(appender_);
+                if (duckdb_append_uint64(appender_, s.timestamp_ns) != DuckDBSuccess ||
+                    duckdb_append_uint64(appender_, s.tasks_executed) != DuckDBSuccess ||
+                    duckdb_append_uint64(appender_, s.tasks_stolen) != DuckDBSuccess ||
+                    duckdb_append_uint64(appender_, s.failed_steals) != DuckDBSuccess ||
+                    duckdb_append_uint64(appender_, s.supervisor_active_bytes) != DuckDBSuccess ||
+                    duckdb_append_uint64(appender_, s.supervisor_capacity_bytes) != DuckDBSuccess ||
+                    duckdb_append_uint16(appender_, s.alloc_misses) != DuckDBSuccess ||
+                    duckdb_append_uint16(appender_, s.sentinel_isolations) != DuckDBSuccess ||
+                    duckdb_append_int32(appender_,  s.bandit_arm) != DuckDBSuccess ||
+                    duckdb_append_float(appender_,  s.p99_latency_us) != DuckDBSuccess ||
+                    duckdb_append_float(appender_,  s.bandit_reward) != DuckDBSuccess ||
+                    duckdb_appender_end_row(appender_) != DuckDBSuccess) {
+                    append_ok = false;
+                    break;
+                }
             }
-            duckdb_appender_flush(appender_);
+            if (!append_ok || duckdb_appender_flush(appender_) != DuckDBSuccess) {
+                failed_flushes_.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            std::atomic_ref<uint64_t>(persisted_samples_).fetch_add(batch.size(), std::memory_order_relaxed);
             const bool vss_ready = vss_hnsw_ready_.load(std::memory_order_acquire);
             if (vss_ready && con_) {
                 std::string values;
@@ -536,15 +551,17 @@ class DuckDBTelemetryBridge {
                 if (!values.empty()) {
                     const std::string sql = std::format("INSERT INTO ram_perf_vectors VALUES {};", values);
                     duckdb_result vres{};
-                    duckdb_query(con_, sql.c_str(), &vres);
+                    if (duckdb_query(con_, sql.c_str(), &vres) != DuckDBSuccess) {
+                        failed_flushes_.fetch_add(1, std::memory_order_relaxed);
+                    }
                     duckdb_destroy_result(&vres);
                 }
             }
         } catch (...) {
+            failed_flushes_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         #endif
-        std::atomic_ref<uint64_t>(persisted_samples_).fetch_add(batch.size(), std::memory_order_relaxed);
     }
 
     void io_worker_loop() {
@@ -574,6 +591,7 @@ class DuckDBTelemetryBridge {
     uint32_t running_{0};
     uint64_t persisted_samples_{0};
     uint64_t dropped_samples_{0};
+    std::atomic<uint64_t> failed_flushes_{0};
     std::atomic<bool> vss_hnsw_ready_{false};
 
     #if OCTULIP_HAS_DUCKDB_C_API

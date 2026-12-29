@@ -17,6 +17,7 @@
 // ws://127.0.0.1:9001 and accepts single-byte WS commands: 'G', 'S', 'R'.
 // ============================================================================
 
+#include "net/ws_minimal.hpp"
 #include <mujoco/mujoco.h>
 #include <mimalloc.h>
 #include <concurrentqueue.h>
@@ -51,44 +52,21 @@
 #include <vector>
 
 #if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
 #include <mmsystem.h>
 #include <intrin.h>
-using SocketFd = SOCKET;
-static constexpr SocketFd kInvalidSocket = INVALID_SOCKET;
-static inline void close_socket(SocketFd fd) { closesocket(fd); }
-static inline bool set_nonblocking(SocketFd fd) {
-    u_long mode = 1;
-    return ioctlsocket(fd, FIONBIO, &mode) == 0;
-}
 #else
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/mman.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <x86intrin.h>
 #endif
-using SocketFd = int;
-static constexpr SocketFd kInvalidSocket = -1;
-static inline void close_socket(SocketFd fd) { ::close(fd); }
-static inline bool set_nonblocking(SocketFd fd) {
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    return (flags >= 0) && (::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0);
-}
 #endif
+
+using octulip::net::SocketFd;
+using octulip::net::kInvalidSocket;
+using octulip::net::close_socket;
+using octulip::net::set_nonblocking;
 
 namespace {
 
@@ -761,86 +739,10 @@ struct LegacyStack {
 };
 
 // ============================================================================
-// 7. Minimal RFC 6455 SHA-1 + Base64 + Binary WebSocket Server (:9001)
+// 7. Shared RFC 6455 Binary WebSocket Server (:9001)
 // ============================================================================
-std::array<uint8_t, 20> sha1_bytes(std::string_view msg) {
-    uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu,
-             h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
-    std::vector<uint8_t> d(msg.begin(), msg.end());
-    const uint64_t bit_len = static_cast<uint64_t>(d.size()) * 8ULL;
-    d.push_back(0x80u);
-    while ((d.size() % 64) != 56) d.push_back(0x00u);
-    for (int i = 7; i >= 0; --i) d.push_back(static_cast<uint8_t>((bit_len >> (i * 8)) & 0xFFu));
-
-    auto rol = [](uint32_t v, unsigned n) -> uint32_t { return (v << n) | (v >> (32 - n)); };
-    for (std::size_t off = 0; off < d.size(); off += 64) {
-        uint32_t w[80];
-        for (int i = 0; i < 16; ++i) {
-            w[i] = (uint32_t(d[off + i*4]) << 24) | (uint32_t(d[off + i*4 + 1]) << 16) |
-                   (uint32_t(d[off + i*4 + 2]) << 8) | uint32_t(d[off + i*4 + 3]);
-        }
-        for (int i = 16; i < 80; ++i) w[i] = rol(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
-        uint32_t a = h0, b = h1, c = h2, dd = h3, e = h4;
-        for (int i = 0; i < 80; ++i) {
-            uint32_t f = 0, k = 0;
-            if (i < 20)      { f = (b & c) | ((~b) & dd); k = 0x5A827999u; }
-            else if (i < 40) { f = b ^ c ^ dd;            k = 0x6ED9EBA1u; }
-            else if (i < 60) { f = (b & c) | (b & dd) | (c & dd); k = 0x8F1BBCDCu; }
-            else             { f = b ^ c ^ dd;            k = 0xCA62C1D6u; }
-            uint32_t tmp = rol(a, 5) + f + e + k + w[i];
-            e = dd; dd = c; c = rol(b, 30); b = a; a = tmp;
-        }
-        h0 += a; h1 += b; h2 += c; h3 += dd; h4 += e;
-    }
-    std::array<uint8_t, 20> out{};
-    const uint32_t hs[5] = { h0, h1, h2, h3, h4 };
-    for (int i = 0; i < 5; ++i) {
-        out[i*4 + 0] = static_cast<uint8_t>((hs[i] >> 24) & 0xFFu);
-        out[i*4 + 1] = static_cast<uint8_t>((hs[i] >> 16) & 0xFFu);
-        out[i*4 + 2] = static_cast<uint8_t>((hs[i] >>  8) & 0xFFu);
-        out[i*4 + 3] = static_cast<uint8_t>(hs[i] & 0xFFu);
-    }
-    return out;
-}
-
-std::string base64_encode(const uint8_t* data, std::size_t len) {
-    static constexpr char kTab[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((len + 2) / 3) * 4);
-    for (std::size_t i = 0; i < len; i += 3) {
-        const uint32_t a = data[i];
-        const uint32_t b = (i + 1 < len) ? data[i + 1] : 0u;
-        const uint32_t c = (i + 2 < len) ? data[i + 2] : 0u;
-        const uint32_t n = (a << 16) | (b << 8) | c;
-        out.push_back(kTab[(n >> 18) & 63]);
-        out.push_back(kTab[(n >> 12) & 63]);
-        out.push_back((i + 1 < len) ? kTab[(n >> 6) & 63] : '=');
-        out.push_back((i + 2 < len) ? kTab[n & 63] : '=');
-    }
-    return out;
-}
-
-bool send_ws_binary(SocketFd fd, const void* payload, std::size_t len) {
-    uint8_t hdr[4];
-    std::size_t hlen = 0;
-    hdr[0] = 0x82u; // FIN + binary opcode
-    if (len < 126) {
-        hdr[1] = static_cast<uint8_t>(len);
-        hlen = 2;
-    } else {
-        hdr[1] = 126u;
-        hdr[2] = static_cast<uint8_t>((len >> 8) & 0xFFu);
-        hdr[3] = static_cast<uint8_t>(len & 0xFFu);
-        hlen = 4;
-    }
-    std::array<uint8_t, 4 + sizeof(RaceTelemetryFrame)> pkt{};
-    std::memcpy(pkt.data(), hdr, hlen);
-    std::memcpy(pkt.data() + hlen, payload, len);
-    const int total = static_cast<int>(hlen + len);
-    const int sent = ::send(fd, reinterpret_cast<const char*>(pkt.data()), total, 0);
-    return sent == total;
-}
+using octulip::net::send_ws_binary;
+using octulip::net::complete_ws_handshake;
 
 // Parse inbound single-byte client command ('G', 'S', 'R') from RFC 6455 masked frame
 char poll_ws_command(SocketFd fd, bool& disconnected) {
@@ -848,12 +750,10 @@ char poll_ws_command(SocketFd fd, bool& disconnected) {
     const int n = ::recv(fd, reinterpret_cast<char*>(buf), sizeof(buf), 0);
     if (n == 0) { disconnected = true; return 0; }
     if (n < 0) {
-#if defined(_WIN32)
-        const int err = WSAGetLastError();
-        if (err != WSAEWOULDBLOCK) disconnected = true;
-#else
-        if (errno != EWOULDBLOCK && errno != EAGAIN) disconnected = true;
-#endif
+        if (!octulip::net::last_err_is_would_block() &&
+            !octulip::net::last_err_is_interrupted()) {
+            disconnected = true;
+        }
         return 0;
     }
     if (n < 2) return 0;
@@ -869,78 +769,6 @@ char poll_ws_command(SocketFd fd, bool& disconnected) {
         }
     }
     return 0;
-}
-
-// Origin basligi varsa yalnizca localhost kaynaklarina izin ver. Aksi halde
-// ziyaret edilen her site ws://127.0.0.1:9001 uzerinden komut (G/S/R) gonderebilir.
-bool race_ws_origin_allowed(std::string_view req) {
-    constexpr std::string_view kHdr = "origin:";
-    size_t pos = 0;
-    while (pos < req.size()) {
-        size_t eol = req.find("\r\n", pos);
-        if (eol == std::string_view::npos) eol = req.size();
-        const std::string_view line = req.substr(pos, eol - pos);
-        if (line.size() >= kHdr.size()) {
-            bool match = true;
-            for (size_t i = 0; i < kHdr.size(); ++i) {
-                const char c = line[i];
-                const char lc = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-                if (lc != kHdr[i]) { match = false; break; }
-            }
-            if (match) {
-                std::string_view val = line.substr(kHdr.size());
-                while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.remove_prefix(1);
-                while (!val.empty() && (val.back() == ' ' || val.back() == '\t')) val.remove_suffix(1);
-                std::string_view rest;
-                if (val.rfind("http://", 0) == 0) rest = val.substr(7);
-                else if (val.rfind("https://", 0) == 0) rest = val.substr(8);
-                else return false;
-                if (const auto slash = rest.find('/'); slash != std::string_view::npos) rest = rest.substr(0, slash);
-                std::string_view host = rest;
-                if (!host.empty() && host.front() == '[') {
-                    const auto close = host.find(']');
-                    if (close == std::string_view::npos) return false;
-                    host = host.substr(0, close + 1);
-                } else if (const auto colon = host.find(':'); colon != std::string_view::npos) {
-                    host = host.substr(0, colon);
-                }
-                return host == "127.0.0.1" || host == "localhost" || host == "[::1]";
-            }
-        }
-        if (eol == req.size()) break;
-        pos = eol + 2;
-    }
-    return true; // Origin yok: tarayici disi istemci
-}
-
-bool do_ws_handshake(SocketFd fd) {
-    char req[2048];
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    const int n = ::recv(fd, req, sizeof(req) - 1, 0);
-    if (n <= 0) return false;
-    req[n] = '\0';
-    std::string_view sv(req, static_cast<std::size_t>(n));
-    if (!race_ws_origin_allowed(sv)) return false;
-    const std::string_view key_hdr = "Sec-WebSocket-Key:";
-    const auto pos = sv.find(key_hdr);
-    if (pos == std::string_view::npos) return false;
-    auto start = pos + key_hdr.size();
-    while (start < sv.size() && (sv[start] == ' ' || sv[start] == '\t')) ++start;
-    const auto end = sv.find("\r\n", start);
-    if (end == std::string_view::npos) return false;
-    std::string key(sv.substr(start, end - start));
-    // RFC 6455: anahtar 16 baytin base64'u = 24 karakter, '==' ile biter.
-    if (key.size() != 24 || key[22] != '=' || key[23] != '=') return false;
-    key += "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    const auto digest = sha1_bytes(key);
-    const std::string accept = base64_encode(digest.data(), digest.size());
-
-    std::string resp =
-        "HTTP/1.1 101 Switching Protocols\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
-    return ::send(fd, resp.data(), static_cast<int>(resp.size()), 0) == static_cast<int>(resp.size());
 }
 
 // ============================================================================
@@ -1019,11 +847,7 @@ static std::string resolve_default_xml() {
         "benchmarks/sector_branch/assets/x2_sim.xml",
         "assets/x2_sim.xml",
         "../assets/x2_sim.xml",
-        "tools/visualizer-pro/assets/skydio_x2/x2_sim.xml",
-        "../../tools/visualizer-pro/assets/skydio_x2/x2_sim.xml",
-        "../tools/visualizer-pro/assets/skydio_x2/x2_sim.xml",
-        "C:/octulip/benchmarks/sector_branch/assets/x2_sim.xml",
-        "C:/octulip/tools/visualizer-pro/assets/skydio_x2/x2_sim.xml"
+        "C:/octulip/benchmarks/sector_branch/assets/x2_sim.xml"
     };
     for (const char* p : kCandidates) {
         std::error_code ec;
@@ -1033,6 +857,8 @@ static std::string resolve_default_xml() {
 }
 
 int main(int argc, char** argv) {
+    octulip::net::ignore_sigpipe_once();
+
     std::string xml_path = resolve_default_xml();
     uint16_t ws_port = 9001;
     bool headless = false;
@@ -1046,7 +872,12 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
         if (arg == "--xml" && i + 1 < argc) xml_path = argv[++i];
-        else if (arg == "--port" && i + 1 < argc) ws_port = static_cast<uint16_t>(std::atoi(argv[++i]));
+        else if (arg == "--port" && i + 1 < argc) {
+            if (!octulip::net::parse_valid_port(argv[++i], ws_port)) {
+                std::fprintf(stderr, "[ERROR] Invalid --port '%s' (expected 1..65535)\n", argv[i]);
+                return 1;
+            }
+        }
         else if (arg == "--headless") headless = true;
         else if (arg.starts_with("--steps=")) max_steps = std::strtoull(std::string(arg.substr(8)).c_str(), nullptr, 10);
         else if (arg == "--steps" && i + 1 < argc) max_steps = std::strtoull(argv[++i], nullptr, 10);
@@ -1060,13 +891,25 @@ int main(int argc, char** argv) {
     }
 
 #if defined(_WIN32)
-    timeBeginPeriod(1);
+    struct WinPlatformGuard {
+        bool timer_started{false};
+        bool wsa_started{false};
+        ~WinPlatformGuard() {
+            if (wsa_started) WSACleanup();
+            if (timer_started) timeEndPeriod(1);
+        }
+    } win_guard;
+
+    if (timeBeginPeriod(1) == TIMERR_NOERROR) {
+        win_guard.timer_started = true;
+    }
     WSADATA wsa{};
     if (!headless) {
         if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
             std::fprintf(stderr, "[ERROR] WSAStartup failed\n");
             return 1;
         }
+        win_guard.wsa_started = true;
     }
 #endif
 
@@ -1173,7 +1016,7 @@ int main(int argc, char** argv) {
                 for (;;) {
                     SocketFd cfd = ::accept(listen_fd, nullptr, nullptr);
                     if (cfd == kInvalidSocket) break;
-                    if (do_ws_handshake(cfd)) {
+                    if (clients.size() < 16 && complete_ws_handshake(cfd)) {
                         set_nonblocking(cfd);
                         clients.push_back(cfd);
                         std::printf("[WS] Client connected (%zu active)\n", clients.size());
@@ -1604,9 +1447,5 @@ int main(int argc, char** argv) {
 
     for (int i = 0; i < 3; ++i) mj_deleteData(runners[i].data);
     mj_deleteModel(model);
-#if defined(_WIN32)
-    if (!headless) WSACleanup();
-    timeEndPeriod(1);
-#endif
     return 0;
 }

@@ -25,4 +25,3 @@ Attach this JSON to every support ticket. It tells us your topology,timing calib
 
 Recommended integration pattern
 // app start:octulip_rt_process_enter();// each RT-sensitive thread:octulip_rt_thread_enter(core_id);   // or OCTULIP_RT_NO_CORE// ... your frame loop ...octulip_rt_thread_exit();// app exit:octulip_rt_process_exit();
-Note: the OctulipBridge.cs (Unity) calls process_enter and logs thefingerprint automatically.

@@ -22,7 +22,10 @@
 namespace octulip::ipc {
 
 template <typename T, std::size_t Capacity>
-    requires (std::is_trivially_copyable_v<T> && Capacity >= 2 && std::has_single_bit(Capacity))
+    requires (std::is_trivially_copyable_v<T> &&
+              alignof(T) <= alignof(ShmHeader) &&
+              Capacity >= 2 &&
+              std::has_single_bit(Capacity))
 class ShmSpscChannel {
 public:
     struct alignas(64) SharedRing {

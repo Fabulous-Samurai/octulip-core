@@ -69,9 +69,30 @@ public:
         return reinterpret_cast<const LockType*>(p)->try_read(out);
     }
 
+    [[nodiscard]] bool try_read_bounded(T& out, uint32_t max_spins) const noexcept {
+        const std::byte* p = arena_.payload_data_const();
+        if (!p) return false;
+        const auto* lock = reinterpret_cast<const LockType*>(p);
+        for (uint32_t i = 0; i < max_spins; ++i) {
+            if (lock->try_read(out)) {
+                return true;
+            }
+#if defined(__x86_64__) || defined(_M_X64)
+            _mm_pause();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER)
+            __yield();
+#else
+            __asm__ volatile("yield" ::: "memory");
+#endif
+#endif
+        }
+        return false;
+    }
+
     [[nodiscard]] T read() const noexcept {
         const std::byte* p = arena_.payload_data_const();
-        assert(p != nullptr);
+        if (!p) return T{};
         return reinterpret_cast<const LockType*>(p)->read();
     }
 

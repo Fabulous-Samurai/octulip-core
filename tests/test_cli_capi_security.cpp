@@ -121,6 +121,23 @@ TEST(SecurityCliCapi, RunProcessReportsSpawnFailure) {
     EXPECT_NE(rc, 0);
 }
 
+TEST(SecurityCliCapi, AbCheckAppendsHelpOnlyWhenNoExtraArgs) {
+    char arg0[] = "octulip";
+    char arg1[] = "ab-check";
+    char* argv_no_extra[] = {arg0, arg1};
+    const auto cmd_default = build_ab_check_cmd(2, argv_no_extra);
+    ASSERT_EQ(cmd_default.size(), 3u);
+    EXPECT_EQ(cmd_default[1], "tools/run_ab_isolation.py");
+    EXPECT_EQ(cmd_default[2], "--help");
+
+    char arg2[] = "--duration=5";
+    char* argv_with_extra[] = {arg0, arg1, arg2};
+    const auto cmd_custom = build_ab_check_cmd(3, argv_with_extra);
+    ASSERT_EQ(cmd_custom.size(), 3u);
+    EXPECT_EQ(cmd_custom[1], "tools/run_ab_isolation.py");
+    EXPECT_EQ(cmd_custom[2], "--duration=5");
+}
+
 TEST(SecurityCliCapi, BatchTransformRejectsCountAboveLimit) {
     OctulipMat4 identity{};
     for (int i = 0; i < 4; ++i) identity.m[i * 4 + i] = 1.0f;

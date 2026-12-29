@@ -1,0 +1,59 @@
+name: Setup Octulip Linux Dependencies
+description: Install build tools, libraries, and DuckDB C API (fails hard if DuckDB is missing)
+
+inputs:
+  install_llvm:
+    description: Install llvm package (needed for llvm-profdata/llvm-cov)
+    required: false
+    default: 'false'
+  install_gtest:
+    description: Install libgtest-dev package
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Install apt dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        PKGS="cmake ninja-build clang libhwy-dev libsqlite3-dev curl unzip"
+        if [ "${{ inputs.install_gtest }}" = "true" ]; then
+          PKGS="${PKGS} libgtest-dev"
+        fi
+        if [ "${{ inputs.install_llvm }}" = "true" ]; then
+          PKGS="${PKGS} llvm"
+        fi
+        sudo apt-get update
+        # shellcheck disable=SC2086
+        sudo apt-get install -y ${PKGS}
+
+    - name: Install DuckDB shared library
+      shell: bash
+      run: |
+        set -euo pipefail
+        curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
+        ARCH="$(uname -m)"
+        case "${ARCH}" in
+          x86_64|amd64)
+            DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d -name "release_linux_amd64" -print -quit)
+            ;;
+          aarch64|arm64)
+            DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "*arm64*" -o -name "*aarch64*" \) -print -quit)
+            ;;
+          *)
+            echo "ERROR: Unsupported architecture for DuckDB setup: ${ARCH}" >&2
+            exit 1
+            ;;
+        esac
+        if [ -z "${DUCKDB_DIR}" ]; then
+          echo "ERROR: DuckDB shared libs not found for architecture ${ARCH}" >&2
+          find "$HOME/.duckdb/lib" -maxdepth 3 >&2 || true
+          exit 1
+        fi
+        echo "Found DuckDB in: ${DUCKDB_DIR}"
+        ls -la "${DUCKDB_DIR}"
+        sudo cp "${DUCKDB_DIR}"/*.h /usr/local/include/
+        sudo cp "${DUCKDB_DIR}"/libduckdb.so* /usr/local/lib/
+        sudo ldconfig

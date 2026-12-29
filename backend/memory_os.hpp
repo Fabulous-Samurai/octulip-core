@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 
 #if defined(_WIN32)
 #include "../core/win_compat.h"
@@ -90,7 +91,9 @@ class PinnedMemoryArena {
     }
 
     void emergency_release() noexcept {
-        g_emergency_arena.store(nullptr, std::memory_order_release);
+        PinnedMemoryArena* expected = this;
+        g_emergency_arena.compare_exchange_strong(
+            expected, nullptr, std::memory_order_acq_rel, std::memory_order_acquire);
         core::memory_signal_fence();
         zero_and_evict_fast();
     }
@@ -166,26 +169,30 @@ inline void posix_crash_handler(int sig) {
 }
 #endif
 
-inline void install_crash_protection() noexcept {
-    #if defined(_WIN32)
-    ::AddVectoredExceptionHandler(1, [](PEXCEPTION_POINTERS ep) -> LONG {
-        if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ||
-            ep->ExceptionRecord->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION) {
-            emergency_release_from_crash();
-        }
-        return EXCEPTION_CONTINUE_SEARCH;
-    });
-    #else
-    struct sigaction sa{};
-    sa.sa_handler = posix_crash_handler;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESETHAND;
+inline std::once_flag g_crash_protection_once{};
 
-    sigaction(SIGSEGV, &sa, nullptr);
-    sigaction(SIGABRT, &sa, nullptr);
-    sigaction(SIGBUS,  &sa, nullptr);
-    sigaction(SIGFPE,  &sa, nullptr);
-    #endif
+inline void install_crash_protection() noexcept {
+    std::call_once(g_crash_protection_once, []() noexcept {
+        #if defined(_WIN32)
+        ::AddVectoredExceptionHandler(1, [](PEXCEPTION_POINTERS ep) -> LONG {
+            if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ||
+                ep->ExceptionRecord->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION) {
+                emergency_release_from_crash();
+            }
+            return EXCEPTION_CONTINUE_SEARCH;
+        });
+        #else
+        struct sigaction sa{};
+        sa.sa_handler = posix_crash_handler;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESETHAND;
+
+        sigaction(SIGSEGV, &sa, nullptr);
+        sigaction(SIGABRT, &sa, nullptr);
+        sigaction(SIGBUS,  &sa, nullptr);
+        sigaction(SIGFPE,  &sa, nullptr);
+        #endif
+    });
 }
 
 } // namespace octulip::backend

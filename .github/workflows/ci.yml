@@ -35,25 +35,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
-
-      - name: Install DuckDB
-        run: |
-          set -euo pipefail
-          curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d -print -quit)
-          if [ -z "$DUCKDB_DIR" ]; then
-            echo "ERROR: DuckDB release_linux_amd64 directory not found" >&2
-            exit 1
-          fi
-          echo "Found DuckDB in: $DUCKDB_DIR"
-          ls -la "$DUCKDB_DIR"
-          sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/
-          sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/
-          sudo ldconfig
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-deps
 
       - name: Configure
         shell: bash
@@ -121,23 +104,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
-
-      - name: Install DuckDB (arm64)
-        run: |
-          set -euo pipefail
-          curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -maxdepth 2 -type d \( -name "*arm64*" -o -name "*aarch64*" \) -print -quit)
-          if [ -n "$DUCKDB_DIR" ]; then
-            sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/ || true
-            sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/ || true
-            sudo ldconfig
-          else
-            echo "DuckDB arm64 shared libs not found; continuing without optional DuckDB C API"
-          fi
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-deps
 
       - name: Configure (Release)
         shell: bash
@@ -175,25 +143,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang llvm libomp-dev libhwy-dev libsqlite3-dev libgtest-dev curl unzip
-
-      - name: Install DuckDB
-        run: |
-          set -euo pipefail
-          curl -fsSL https://install.duckdb.org | DUCKDB_INSTALL=shared sh
-          DUCKDB_DIR=$(find "$HOME/.duckdb/lib" -name "release_linux_amd64" -type d -print -quit)
-          if [ -z "$DUCKDB_DIR" ]; then
-            echo "ERROR: DuckDB release_linux_amd64 directory not found" >&2
-            exit 1
-          fi
-          echo "Found DuckDB in: $DUCKDB_DIR"
-          ls -la "$DUCKDB_DIR"
-          sudo cp "$DUCKDB_DIR"/*.h /usr/local/include/
-          sudo cp "$DUCKDB_DIR"/libduckdb.so* /usr/local/lib/
-          sudo ldconfig
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-deps
+        with:
+          install_llvm: 'true'
 
       - name: Configure
         shell: bash
@@ -266,6 +219,24 @@ jobs:
             sudo apt-get install -y default-jre-headless
           fi
           java -version
+
+      - name: Cache tla2tools.jar (v1.7.4)
+        id: cache_tla
+        uses: actions/cache@v4
+        with:
+          path: specs/tla2tools.jar
+          key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+
+      - name: Download & verify pinned tla2tools.jar (v1.7.4)
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+          if [ ! -f specs/tla2tools.jar ]; then
+            curl -fsSL -o specs/tla2tools.jar \
+              "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+          fi
+          echo "${EXPECTED_SHA256}  specs/tla2tools.jar" | sha256sum -c -
 
       - name: Run TLC2 on all specs
         shell: bash

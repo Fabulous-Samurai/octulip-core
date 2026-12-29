@@ -55,10 +55,10 @@ public:
 
         // Komşu Lagrange yollarını dene (Hamleler)
         for (uint8_t neighbor : ADJACENCY[target_node]) {
-            TopologyState next_state = current_state;
-            next_state.pool_occupancy[neighbor] += 1;
-
-            int32_t cost = evaluate(next_state);
+            if (current_state.pool_occupancy[neighbor] >= CAPACITY) {
+                continue;
+            }
+            const int32_t cost = static_cast<int32_t>(current_state.pool_occupancy[neighbor]) + 1;
             if (cost < min_cost) {
                 min_cost = cost;
                 best_node = neighbor;

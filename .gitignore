@@ -3,6 +3,7 @@ build/
 build-*/
 build_*/
 release-pkg/
+Testing/
 *.exe
 *.dll
 *.so
@@ -26,6 +27,7 @@ telemetry_data/
 *.tla.bak
 specs/states/
 specs/*_TTrace_*.bin
+specs/tla2tools.jar
 *.st
 
 # Profilers, scanners & local IDE caches

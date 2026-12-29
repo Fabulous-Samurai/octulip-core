@@ -31,7 +31,6 @@
 #else
 #define OCTULIP_HAS_LICENSE_MANAGER_HEADER 0
 #endif
-#include "security/tagged_pointer.hpp"
 #include "storage/async_db_pump.hpp"
 #include "storage/duckdb_telemetry_bridge.hpp"
 #include "storage/hybrid_engine.hpp"
@@ -499,7 +498,7 @@ TEST(CoverageGapsTest, CoreRuntimeEngineLifecycleAndErrorBranches) {
 
     {
         CoreEngineConfig bad_cfg = cfg;
-        bad_cfg.duckdb.db_path = "C:\\octulip\\__octulip_missing_dir_coverage__\\telemetry.duckdb";
+        bad_cfg.duckdb.db_path = "__octulip_missing_dir_coverage__/telemetry.duckdb";
         CoreRuntimeEngine bad_engine(bad_cfg);
         EXPECT_FALSE(bad_engine.initialize());
         bad_engine.shutdown();
@@ -574,7 +573,7 @@ TEST(CoverageGapsTest, DuckDBBridgeEmptyOverflowAndStopPaths) {
 
     {
         DuckDBBridgeConfig cfg{};
-        cfg.db_path = "C:\\octulip\\__octulip_missing_dir_coverage__\\telemetry.duckdb";
+        cfg.db_path = "__octulip_missing_dir_coverage__/telemetry.duckdb";
         cfg.ring_capacity = 4;
         cfg.flush_batch_size = 2;
         cfg.idle_sleep_ms = 1;
@@ -668,7 +667,7 @@ TEST(CoverageGapsTest, ProfilerEmptyAndOpenFailurePaths) {
 
     // begin_profile then end_profile with an unopenable path exercises the early return.
     prof.begin_profile(path.c_str());
-    prof.end_profile("C:\\octulip\\__octulip_missing_dir_coverage__\\trace.json");
+    prof.end_profile("__octulip_missing_dir_coverage__/trace.json");
     EXPECT_FALSE(std::filesystem::exists(path));
     prof.end_profile(path.c_str());
 }
@@ -1104,28 +1103,6 @@ TEST(CoverageGapsTest, SystemDispatcherEmptyElementEarlyReturns) {
         rt, pool, 0u,
         [&](std::span<const float>, std::span<float>) { fractal_kernel_ran = true; });
     EXPECT_FALSE(fractal_kernel_ran);
-}
-
-TEST(CoverageGapsTest, TaggedPointerFullApi) {
-    octulip::security::TaggedPointer<int> empty_tp;
-    EXPECT_EQ(empty_tp.get_tag(), 0u);
-    EXPECT_EQ(empty_tp.get_raw_pointer(), nullptr);
-
-    int value = 42;
-    const uint16_t tag = static_cast<uint16_t>((5u << 12) | 0xABu);
-    octulip::security::TaggedPointer<int> tp(&value, tag);
-    EXPECT_EQ(tp.get_tag(), tag);
-    EXPECT_EQ(tp.get_pool_id(), 5u);
-    EXPECT_EQ(tp.get_epoch_token(), 0xABu);
-    EXPECT_EQ(tp.get_raw_pointer(), &value);
-    EXPECT_TRUE(tp.is_pool_valid(5u));
-    EXPECT_FALSE(tp.is_pool_valid(3u));
-    EXPECT_EQ(*tp, 42);
-
-    struct Box { int v; };
-    Box b{7};
-    octulip::security::TaggedPointer<Box> tpb(&b, tag);
-    EXPECT_EQ(tpb->v, 7);
 }
 
 TEST(CoverageGapsTest, ComponentPoolNullBankBranches) {

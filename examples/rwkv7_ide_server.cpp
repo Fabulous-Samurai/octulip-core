@@ -12,21 +12,12 @@
 //   - Obsidian Vault (.md)      -> Imlec baglamina gore otomatik // [Obsidian: ...] bellek enjeksiyonu
 // ============================================================================
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
-#endif
-
 #include "ai/rwkv7_engine.hpp"
+#include "net/ws_minimal.hpp"
+
+#if !defined(_WIN32)
+#include <sys/time.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -131,80 +122,36 @@ int json_get_int(std::string_view json, std::string_view key, int def_val) {
 // --- Yerel kaynak (Origin) kontrolu ------------------------------------------
 // 127.0.0.1'e bagli olsa bile tarayicidaki herhangi bir web sayfasi bu sunucuya
 // istek atabilir. Origin basligi varsa yalnizca localhost kaynaklarina izin ver.
+// '/', '@', '?', '#', '\r', '\n' iceren degerler reddedilir (CRLF reflection korumasi).
 bool is_allowed_origin(std::string_view origin) {
     if (origin.empty()) return true; // tarayici disi istemciler (IDE eklentisi vb.)
-    std::string_view rest;
-    if (origin.rfind("http://", 0) == 0) rest = origin.substr(7);
-    else if (origin.rfind("https://", 0) == 0) rest = origin.substr(8);
-    else return false;
-    if (const auto slash = rest.find('/'); slash != std::string_view::npos) rest = rest.substr(0, slash);
-    if (rest.find('@') != std::string_view::npos || rest.find('?') != std::string_view::npos ||
-        rest.find('#') != std::string_view::npos) return false;
-    std::string_view host = rest;
-    std::string_view suffix;
-    if (!host.empty() && host.front() == '[') {
-        const auto close = host.find(']');
-        if (close == std::string_view::npos) return false;
-        host = host.substr(0, close + 1);
-        suffix = rest.substr(close + 1);
-        if (!suffix.empty()) {
-            if (suffix.size() < 2 || suffix.front() != ':') return false;
-            for (size_t i = 1; i < suffix.size(); ++i) {
-                if (!std::isdigit(static_cast<unsigned char>(suffix[i]))) return false;
-            }
-        }
-    } else if (const auto colon = rest.find(':'); colon != std::string_view::npos) {
-        if (rest.find(':', colon + 1) != std::string_view::npos) return false;
-        host = rest.substr(0, colon);
-        suffix = rest.substr(colon + 1);
-        if (suffix.empty()) return false;
-        for (const char c : suffix) {
-            if (!std::isdigit(static_cast<unsigned char>(c))) return false;
-        }
-    } else {
-        host = rest;
-    }
-    return host == "127.0.0.1" || host == "localhost" || host == "[::1]";
+    return octulip::net::is_allowed_origin_value(origin);
 }
 
 // Host basligi DNS rebinding saldirisina karsi yalnizca localhost olabilir.
 bool is_allowed_host(std::string_view host) {
     if (host.empty()) return true; // HTTP/1.0 istemcileri Host gondermeyebilir
-    if (host.find('@') != std::string_view::npos ||
-        host.find('/') != std::string_view::npos ||
-        host.find('?') != std::string_view::npos ||
-        host.find('#') != std::string_view::npos) return false;
-    std::string_view name = host;
-    if (host.front() == '[') {
-        const auto close = host.find(']');
-        if (close == std::string_view::npos) return false;
-        name = host.substr(0, close + 1);
-        const std::string_view rest = host.substr(close + 1);
-        if (!rest.empty()) {
-            if (rest.size() < 2 || rest.front() != ':') return false;
-            for (size_t i = 1; i < rest.size(); ++i) {
-                if (!std::isdigit(static_cast<unsigned char>(rest[i]))) return false;
-            }
-        }
-    } else if (const auto colon = host.find(':'); colon != std::string_view::npos) {
-        if (host.find(':', colon + 1) != std::string_view::npos) return false;
-        name = host.substr(0, colon);
-        const std::string_view port = host.substr(colon + 1);
-        if (port.empty()) return false;
-        for (const char c : port) {
-            if (!std::isdigit(static_cast<unsigned char>(c))) return false;
-        }
+    return octulip::net::is_allowed_host_value(host);
+}
+
+bool parse_request_target(std::string_view req_line,
+                          std::string_view& method_out,
+                          std::string_view& path_out) noexcept {
+    const size_t sp1 = req_line.find(' ');
+    if (sp1 == std::string_view::npos || sp1 == 0) return false;
+    const size_t sp2 = req_line.find(' ', sp1 + 1);
+    if (sp2 == std::string_view::npos || sp2 <= sp1 + 1) return false;
+    method_out = req_line.substr(0, sp1);
+    std::string_view target = req_line.substr(sp1 + 1, sp2 - sp1 - 1);
+    if (const size_t q = target.find('?'); q != std::string_view::npos) {
+        target = target.substr(0, q);
     }
-    return name == "127.0.0.1" || name == "localhost" || name == "[::1]";
+    path_out = target;
+    return true;
 }
 
 bool ascii_iequals(std::string_view a, std::string_view b) {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(a[i])) !=
-            std::tolower(static_cast<unsigned char>(b[i]))) return false;
-    }
-    return true;
+    return octulip::net::ascii_iequals(a, b);
 }
 
 std::string_view find_header_value(std::string_view headers, std::string_view name) {
@@ -307,29 +254,36 @@ public:
         notes_.clear();
         if (vault_dir.empty()) return;
         std::error_code ec;
-        if (!fs::is_directory(vault_dir, ec)) return;
+        if (!fs::is_directory(vault_dir, ec) || ec) return;
 
-        for (auto it = fs::recursive_directory_iterator(vault_dir, ec);
-            it != fs::recursive_directory_iterator(); ++it) {
-                const auto& p = it->path();
-                if (it->is_directory(ec)) {
-                    const std::string fn = p.filename().string();
-                    if (!fn.empty() && fn[0] == '.') it.disable_recursion_pending();
-                    continue;
-                }
-                if (p.extension() != ".md") continue;
+        fs::recursive_directory_iterator it(vault_dir, ec);
+        if (ec) return;
+        const fs::recursive_directory_iterator end;
+        while (it != end) {
+            const auto& entry = *it;
+            const auto& p = entry.path();
+            std::error_code entry_ec;
+            const bool is_dir = entry.is_directory(entry_ec);
+            if (!entry_ec && is_dir) {
+                const std::string fn = p.filename().string();
+                if (!fn.empty() && fn[0] == '.') it.disable_recursion_pending();
+            } else if (!entry_ec && p.extension() == ".md") {
                 std::ifstream ifs(p, std::ios::binary);
-                if (!ifs) continue;
-                std::ostringstream ss;
-                ss << ifs.rdbuf();
-                ObsidianNote note;
-                note.title = p.stem().string();
-                note.body = ss.str();
-                if (note.body.size() > 2000) note.body.resize(2000);
-                note.lower_title = to_lower(note.title);
-                note.lower_body = to_lower(note.body);
-                notes_.push_back(std::move(note));
+                if (ifs) {
+                    char buf[2000];
+                    ifs.read(buf, sizeof(buf));
+                    const std::streamsize got = ifs.gcount();
+                    ObsidianNote note;
+                    note.title = p.stem().string();
+                    note.body.assign(buf, static_cast<size_t>(std::max<std::streamsize>(0, got)));
+                    note.lower_title = to_lower(note.title);
+                    note.lower_body = to_lower(note.body);
+                    notes_.push_back(std::move(note));
+                }
             }
+            it.increment(ec);
+            if (ec) break;
+        }
         std::printf("[Obsidian] %zu adet .md notu bellege yuklendi.\n", notes_.size());
     }
 
@@ -399,14 +353,9 @@ private:
     }
 };
 
-#if defined(_WIN32)
-using SockT = SOCKET;
-inline void close_sock(SockT s) { ::closesocket(s); }
-#else
-using SockT = int;
-constexpr SockT INVALID_SOCKET = -1;
-inline void close_sock(SockT s) { ::close(s); }
-#endif
+using SockT = octulip::net::SocketFd;
+constexpr SockT kInvalidSock = octulip::net::kInvalidSocket;
+inline void close_sock(SockT s) noexcept { octulip::net::close_socket(s); }
 
 void send_http_json(SockT client, int status, std::string_view body, std::string_view allow_origin = {}) {
     const char* reason = status == 200 ? "OK" : status == 401 ? "Unauthorized"
@@ -416,7 +365,7 @@ void send_http_json(SockT client, int status, std::string_view body, std::string
     std::ostringstream hdr;
     hdr << "HTTP/1.1 " << status << ' ' << reason << "\r\n"
         << "Content-Type: application/json; charset=utf-8\r\n";
-    if (!allow_origin.empty()) {
+    if (!allow_origin.empty() && octulip::net::is_allowed_origin_value(allow_origin)) {
         hdr << "Access-Control-Allow-Origin: " << allow_origin << "\r\n"
             << "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
             << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
@@ -425,14 +374,19 @@ void send_http_json(SockT client, int status, std::string_view body, std::string
     hdr << "Content-Length: " << body.size() << "\r\n"
         << "Connection: close\r\n\r\n";
     const std::string h = hdr.str();
-    ::send(client, h.data(), static_cast<int>(h.size()), 0);
-    ::send(client, body.data(), static_cast<int>(body.size()), 0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    if (!octulip::net::send_all_deadline(client, h.data(), h.size(), deadline)) return;
+    if (!body.empty()) {
+        (void)octulip::net::send_all_deadline(client, body.data(), body.size(), deadline);
+    }
 }
 
 } // namespace
 
 #ifndef OCTULIP_RWKV7_IDE_SERVER_TEST
 int main(int argc, char** argv) {
+    octulip::net::ignore_sigpipe_once();
+
     std::string model_path = "experts/rwkv7_0.4b_ide_cpp.symphony";
     std::string vault_path;
     uint16_t port = 8765;
@@ -481,7 +435,7 @@ int main(int argc, char** argv) {
     #endif
 
     SockT srv = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (srv == INVALID_SOCKET) {
+    if (srv == kInvalidSock) {
         std::fprintf(stderr, "HATA: Socket olusturulamadi.\n");
         return 1;
     }
@@ -508,7 +462,7 @@ int main(int argc, char** argv) {
 
     while (true) {
         SockT cli = ::accept(srv, nullptr, nullptr);
-        if (cli == INVALID_SOCKET) continue;
+        if (cli == kInvalidSock) continue;
 
 #if defined(_WIN32)
         const DWORD rcv_timeout_ms = 30'000;
@@ -521,49 +475,73 @@ int main(int argc, char** argv) {
 
         std::string req;
         char buf[4096];
-        int n = 0;
         size_t content_len = 0;
         size_t hdr_end = std::string::npos;
-        bool too_large = false;
+        HttpReadState read_state = HttpReadState::NeedMore;
 
-        while ((n = ::recv(cli, buf, sizeof(buf), 0)) > 0) {
+        for (;;) {
+            const auto n = ::recv(cli, buf, sizeof(buf), 0);
+            if (n < 0) {
+                if (octulip::net::last_err_is_interrupted()) continue;
+                break;
+            }
+            if (n == 0) break;
             req.append(buf, static_cast<size_t>(n));
-            const auto state = http_request_read_state(req, hdr_end, content_len);
-            if (state == HttpReadState::TooLarge) { too_large = true; break; }
-            if (state == HttpReadState::Complete) break;
+            read_state = http_request_read_state(req, hdr_end, content_len);
+            if (read_state == HttpReadState::TooLarge ||
+                read_state == HttpReadState::Complete) {
+                break;
+            }
         }
 
-        if (too_large) {
+        if (read_state == HttpReadState::TooLarge) {
             send_http_json(cli, 413, "{\"error\":\"payload_too_large\"}");
             close_sock(cli);
             continue;
         }
-        if (hdr_end == std::string::npos) { close_sock(cli); continue; }
-        const         std::string_view hdr_view(req.data(), hdr_end);
+        if (read_state != HttpReadState::Complete || hdr_end == std::string::npos) {
+            close_sock(cli);
+            continue;
+        }
+        const std::string_view hdr_view(req.data(), hdr_end);
+        if (octulip::net::has_bare_cr_or_lf(hdr_view)) {
+            send_http_json(cli, 400, "{\"error\":\"bad_request\"}");
+            close_sock(cli);
+            continue;
+        }
         const std::string_view host = find_header_value(hdr_view, "Host");
-        if (!is_allowed_host(host)) {
+        if (!octulip::net::ws_host_allowed(hdr_view) || !is_allowed_host(host)) {
             send_http_json(cli, 403, "{\"error\":\"forbidden_host\"}");
             close_sock(cli);
             continue;
         }
         const std::string_view origin = find_header_value(hdr_view, "Origin");
-        if (!is_allowed_origin(origin)) {
+        if (!octulip::net::ws_origin_allowed(hdr_view) || !is_allowed_origin(origin)) {
             send_http_json(cli, 403, "{\"error\":\"forbidden_origin\"}");
             close_sock(cli);
             continue;
         }
         const std::string_view allow_origin = origin;
-        const std::string_view req_line(req.data(), req.find("\r\n"));
-        const std::string_view body(req.data() + hdr_end + 4, req.size() - (hdr_end + 4));
+        const size_t req_line_end = req.find("\r\n");
+        const std::string_view req_line(req.data(),
+                                        req_line_end == std::string::npos ? hdr_end : req_line_end);
+        std::string_view method;
+        std::string_view path;
+        if (!parse_request_target(req_line, method, path)) {
+            send_http_json(cli, 400, "{\"error\":\"bad_request\"}", allow_origin);
+            close_sock(cli);
+            continue;
+        }
+        const std::string_view body(req.data() + hdr_end + 4, content_len);
 
-        if (req_line.rfind("OPTIONS ", 0) == 0) {
+        if (method == "OPTIONS") {
             send_http_json(cli, 200, "{}", allow_origin);
         } else if (!is_authorized(hdr_view, auth_token)) {
             send_http_json(cli, 401, "{\"error\":\"unauthorized\"}", allow_origin);
-        } else if (req_line.find("/v1/models") != std::string_view::npos) {
+        } else if (method == "GET" && path == "/v1/models") {
             send_http_json(cli, 200,
                            "{\"object\":\"list\",\"data\":[{\"id\":\"octulip-rwkv7-0.4b-ide\",\"object\":\"model\"}]}", allow_origin);
-        } else if (req_line.find("/v1/completions") != std::string_view::npos) {
+        } else if (method == "POST" && path == "/v1/completions") {
             const std::string prefix = json_get_string(body, "prompt");
             const std::string suffix = json_get_string(body, "suffix");
             const int max_tok = std::clamp(json_get_int(body, "max_tokens", 64), 1, 512);
@@ -581,7 +559,7 @@ int main(int argc, char** argv) {
             "{\"id\":\"octulip-fim\",\"object\":\"text_completion\",\"choices\":[{\"text\":\"" +
             json_escape(completion) + "\",\"index\":0,\"finish_reason\":\"stop\"}]}";
             send_http_json(cli, 200, resp, allow_origin);
-        } else if (req_line.find("/v1/chat/completions") != std::string_view::npos) {
+        } else if (method == "POST" && path == "/v1/chat/completions") {
             const std::string user_msg = json_get_last_content(body);
             const int max_tok = std::clamp(json_get_int(body, "max_tokens", 256), 1, 1024);
             const std::string mem = memory.retrieve_comments(user_msg);

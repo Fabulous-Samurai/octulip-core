@@ -199,6 +199,21 @@ OctahedralMemorySupervisor() = default;
 
 [[nodiscard]] bool is_arena_backed() const noexcept { return arena_backed_; }
 
+void reset() noexcept {
+    arena_backed_ = false;
+    reset_slab_pools_state();
+    heap_petal_backing_.reset();
+    for (auto& tulip : tulips_) {
+        for (int j = 0; j < 3; ++j) {
+            tulip.petals[j].store(nullptr, std::memory_order_release);
+            tulip.states[j].store(0, std::memory_order_release);
+        }
+    }
+    for (auto& leases : bridge_lease_count_) {
+        leases.store(0, std::memory_order_release);
+    }
+}
+
 void expand_pool(uint8_t pool_id, size_t num_banks_to_add) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return;
     SlabPool& pool = slab_pools_[pool_id];

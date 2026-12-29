@@ -29,15 +29,39 @@ TEST(LocalHttpServerSecurity, OriginOnlyAllowsLocalhost) {
     EXPECT_TRUE(is_allowed_origin("https://127.0.0.1:8765"));
     EXPECT_TRUE(is_allowed_origin("http://127.0.0.1"));
     EXPECT_TRUE(is_allowed_origin("http://[::1]:8080"));
-    EXPECT_TRUE(is_allowed_origin("https://localhost/path"));
+    EXPECT_FALSE(is_allowed_origin("https://localhost/path"));
 
     EXPECT_FALSE(is_allowed_origin("http://evil.example"));
     EXPECT_FALSE(is_allowed_origin("https://localhost.evil.com"));
     EXPECT_FALSE(is_allowed_origin("http://127.0.0.1.evil.com"));
+    EXPECT_FALSE(is_allowed_origin("http://localhost@evil.example"));
+    EXPECT_FALSE(is_allowed_origin("http://[::1].evil.example"));
+    EXPECT_FALSE(is_allowed_origin("http://localhost?foo=1"));
+    EXPECT_FALSE(is_allowed_origin("http://localhost#frag"));
+    EXPECT_FALSE(is_allowed_origin("http://localhost:8080\r\nX-Injected: 1"));
+    EXPECT_FALSE(is_allowed_origin("http://localhost:8080\nX-Injected: 1"));
+    EXPECT_FALSE(is_allowed_origin("http://localhost:8080\r"));
+    EXPECT_FALSE(is_allowed_origin("http://127.0.0.1:0"));
+    EXPECT_FALSE(is_allowed_origin("http://127.0.0.1:65536"));
     EXPECT_FALSE(is_allowed_origin("null"));
     EXPECT_FALSE(is_allowed_origin("file://"));
     EXPECT_FALSE(is_allowed_origin("ws://localhost:8765"));
     EXPECT_FALSE(is_allowed_origin("http://[::1"));
+}
+
+TEST(LocalHttpServerSecurity, RouteParsingMatchesExactMethodAndPath) {
+    std::string_view method;
+    std::string_view path;
+    EXPECT_TRUE(parse_request_target("GET /v1/models HTTP/1.1", method, path));
+    EXPECT_EQ(method, "GET");
+    EXPECT_EQ(path, "/v1/models");
+
+    EXPECT_TRUE(parse_request_target("POST /v1/completions?stream=false HTTP/1.1", method, path));
+    EXPECT_EQ(method, "POST");
+    EXPECT_EQ(path, "/v1/completions");
+
+    EXPECT_FALSE(parse_request_target("MALFORMED", method, path));
+    EXPECT_FALSE(parse_request_target("GET /v1/models", method, path));
 }
 
 TEST(LocalHttpServerSecurity, HostOnlyAllowsLocalhost) {
