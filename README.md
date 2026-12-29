@@ -53,9 +53,6 @@ General-purpose allocators like `mimalloc`, `jemalloc`, and `tcmalloc` provide t
 ### Non-Goals
 Octulip is **not** a general-purpose `malloc` replacement. It does not compete on arbitrary-size, unpredictable-lifetime heap fragmentation workloads.
 
-### Early Access Evaluation
-I am offering **14-day evaluation licenses** for the commercial extensions (`octulip-robotics`, `octulip-hft`, `octulip-ai`) to the first **100 engineers/teams** who reach out via email with their target use case and platform (CPU/OS).
-
 ---
 
 ## Measured Performance (v2.0.x – v2.4.0)
