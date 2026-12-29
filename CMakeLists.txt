@@ -734,6 +734,55 @@ if(BUILD_TESTING AND GTest_FOUND)
   endif()
   add_test(NAME ShmIpc COMMAND test_ShmIpc)
 
+  # --- Coverage & edge-case hardening tests (no production changes) ---
+  add_executable(test_WsMinimalHardening tests/test_ws_minimal_hardening.cpp)
+  target_include_directories(test_WsMinimalHardening PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(test_WsMinimalHardening PRIVATE
+      octulip_compiler_flags GTest::gtest GTest::gtest_main)
+  if(WIN32)
+    target_link_libraries(test_WsMinimalHardening PRIVATE ws2_32)
+  else()
+    target_link_libraries(test_WsMinimalHardening PRIVATE pthread)
+  endif()
+  add_test(NAME WsMinimalHardening COMMAND test_WsMinimalHardening)
+
+  add_executable(test_IpcStorageHardening tests/test_ipc_storage_hardening.cpp)
+  target_include_directories(test_IpcStorageHardening PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(test_IpcStorageHardening PRIVATE
+      octulip octulip_compiler_flags GTest::gtest GTest::gtest_main)
+  if(NOT WIN32)
+    target_link_libraries(test_IpcStorageHardening PRIVATE pthread rt)
+  endif()
+  add_test(NAME IpcStorageHardening COMMAND test_IpcStorageHardening)
+
+  add_executable(test_CoreSupervisorHardening tests/test_core_supervisor_hardening.cpp)
+  target_include_directories(test_CoreSupervisorHardening PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(test_CoreSupervisorHardening PRIVATE
+      octulip octulip_compiler_flags GTest::gtest GTest::gtest_main)
+  if(NOT WIN32)
+    target_link_libraries(test_CoreSupervisorHardening PRIVATE pthread)
+  endif()
+  add_test(NAME CoreSupervisorHardening COMMAND test_CoreSupervisorHardening)
+
+  add_executable(test_HardenedCodecFallback tests/test_hardened_codec_fallback.cpp)
+  target_include_directories(test_HardenedCodecFallback PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_features(test_HardenedCodecFallback PRIVATE cxx_std_26)
+  target_link_libraries(test_HardenedCodecFallback PRIVATE
+      GTest::gtest GTest::gtest_main)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    target_compile_options(test_HardenedCodecFallback PRIVATE -mno-aes -Wall -Wextra)
+  elseif(MSVC)
+    target_compile_options(test_HardenedCodecFallback PRIVATE /W4)
+  endif()
+  if(NOT WIN32)
+    target_link_libraries(test_HardenedCodecFallback PRIVATE pthread)
+  endif()
+  add_test(NAME HardenedCodecFallback COMMAND test_HardenedCodecFallback)
+
   # --- Model loader fuzzer (libFuzzer, Clang only, OFF by default) ---
   option(OCTULIP_BUILD_FUZZERS "Build libFuzzer targets for model loaders (Clang only)" OFF)
   if(OCTULIP_BUILD_FUZZERS)
@@ -764,6 +813,7 @@ if(BUILD_TESTING AND GTest_FOUND)
       CoreStats FractalEcs BloomFilter GpuDispatch V140Consolidation
       AdaptiveAllocator TieredMemory
       CoverageGaps SecurityModels SecurityHTTPServer SecurityWSBridge SecurityCliCapi ShmIpc
+      WsMinimalHardening IpcStorageHardening CoreSupervisorHardening HardenedCodecFallback
       sprint1_verification sprint2_supervisor_tests
       Sprint7Ecs Sprint8SecureCell Sprint9Reorder
       OctulipCore HybridStorage)

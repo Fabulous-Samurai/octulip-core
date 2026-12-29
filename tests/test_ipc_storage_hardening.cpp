@@ -1,0 +1,455 @@
+#include <gtest/gtest.h>
+
+#include "include/ipc/shm_arena.hpp"
+#include "include/ipc/shm_seqlock_channel.hpp"
+#include "include/ipc/shm_spsc_channel.hpp"
+#include "storage/duckdb_telemetry_bridge.hpp"
+#include "storage/hybrid_engine.hpp"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace std::chrono_literals;
+
+struct alignas(8) TestPayload56 {
+    uint64_t seq{0};
+    uint64_t w[6]{};
+};
+static_assert(sizeof(TestPayload56) == 56);
+
+std::string unique_shm_name(const char* prefix) {
+    static std::atomic<uint64_t> counter{0};
+    const auto ts{std::chrono::steady_clock::now().time_since_epoch().count()};
+    return std::string(prefix) + "_" + std::to_string(ts) + "_" +
+           std::to_string(counter.fetch_add(1, std::memory_order_relaxed));
+}
+
+std::string temp_db_path(const char* tag) {
+    static std::atomic<uint64_t> counter{0};
+    const auto dir{std::filesystem::temp_directory_path()};
+    return (dir / (std::string("octulip_cov_") + tag + "_" +
+                   std::to_string(counter.fetch_add(1, std::memory_order_relaxed)) + ".duckdb"))
+        .generic_string();
+}
+
+} // namespace
+
+TEST(IpcStorageHardening, ShmArenaErrorPathsAndMoveSemantics) {
+    using octulip::ipc::ShmArena;
+    using octulip::ipc::ShmMode;
+
+    // Runtime FNV-1a64 helpers
+    volatile uint64_t seed{0xcbf29ce484222325ULL};
+    EXPECT_NE(octulip::ipc::fnv1a64_mix(seed, 0x1122334455667788ULL), seed);
+    volatile const char* sample_sv{"OCTULIP_TEST_HASH"};
+    EXPECT_NE(octulip::ipc::fnv1a64_str(const_cast<const char*>(sample_sv)), 0ULL);
+
+    // Sanitize helper covers empty, valid, and special characters.
+    EXPECT_FALSE(octulip::ipc::detail::sanitize_shm_name("").empty());
+    EXPECT_NE(octulip::ipc::detail::sanitize_shm_name("/a:b*c?").find('_'), std::string::npos);
+
+    ShmArena owner;
+    EXPECT_FALSE(owner.is_open());
+    EXPECT_EQ(owner.payload_data(), nullptr);
+    EXPECT_EQ(owner.payload_data_const(), nullptr);
+    EXPECT_EQ(owner.header(), nullptr);
+
+    // Invalid payload sizes
+    EXPECT_FALSE(owner.open("oct_bad_zero", 0, 1, ShmMode::OwnerCreate));
+    EXPECT_FALSE(owner.open("oct_bad_max", std::numeric_limits<std::size_t>::max(), 1, ShmMode::OwnerCreate));
+
+    const auto name{unique_shm_name("oct_shm_h")};
+    // Attach before create fails cleanly.
+    ShmArena missing;
+    EXPECT_FALSE(missing.open(name, 256, 0x1234ULL, ShmMode::AttachReadOnly, false));
+    EXPECT_FALSE(missing.open(name, 256, 0x1234ULL, ShmMode::AttachReadWrite, false));
+
+    ASSERT_TRUE(owner.open(name, 256, 0x1234ULL, ShmMode::OwnerCreate, true));
+    EXPECT_TRUE(owner.is_open());
+    EXPECT_FALSE(owner.is_readonly());
+    EXPECT_EQ(owner.mode(), ShmMode::OwnerCreate);
+    EXPECT_EQ(owner.payload_size(), 256u);
+    ASSERT_NE(owner.header(), nullptr);
+
+    // Duplicate OwnerCreate must fail.
+    ShmArena dup;
+    EXPECT_FALSE(dup.open(name, 256, 0x1234ULL, ShmMode::OwnerCreate, true));
+
+    // Attach before mark_ready() must fail.
+    ShmArena early_att;
+    EXPECT_FALSE(early_att.open(name, 256, 0x1234ULL, ShmMode::AttachReadOnly, false));
+
+    owner.mark_ready();
+    owner.touch_heartbeat(4242ULL);
+
+    // Move ctor and move assignment (self + replacing open arena)
+    ShmArena moved{std::move(owner)};
+    EXPECT_FALSE(owner.is_open());
+    EXPECT_TRUE(moved.is_open());
+
+    const auto name2{unique_shm_name("oct_shm_h2")};
+    ShmArena other;
+    ASSERT_TRUE(other.open(name2, 128, 0x5678ULL, ShmMode::OwnerCreate, true));
+    other = std::move(moved);
+    EXPECT_TRUE(other.is_open());
+    EXPECT_EQ(other.payload_size(), 256u);
+
+    // Read-only attach checks
+    ShmArena ro;
+    ASSERT_TRUE(ro.open(name, 256, 0x1234ULL, ShmMode::AttachReadOnly, false));
+    EXPECT_TRUE(ro.is_readonly());
+    EXPECT_EQ(ro.payload_data(), nullptr);
+    EXPECT_NE(ro.payload_data_const(), nullptr);
+    EXPECT_EQ(ro.header()->heartbeat_ns.load(std::memory_order_acquire), 4242ULL);
+
+    // Corrupted header rejections via RW attach
+    ShmArena rw;
+    ASSERT_TRUE(rw.open(name, 256, 0x1234ULL, ShmMode::AttachReadWrite, false));
+    ShmArena bad_attach;
+    EXPECT_FALSE(bad_attach.open(name, 512, 0x1234ULL, ShmMode::AttachReadOnly, false));
+    EXPECT_TRUE(ro.is_owner_alive(4500ULL, 500ULL));
+    EXPECT_FALSE(ro.is_owner_alive(6000ULL, 500ULL));
+    EXPECT_TRUE(ro.is_owner_alive(1000ULL, 500ULL));
+    EXPECT_FALSE(bad_attach.is_owner_alive(1000ULL, 500ULL));
+    EXPECT_FALSE(bad_attach.open(name, 256, 0x9999ULL, ShmMode::AttachReadOnly, false));
+
+    auto* hdr{const_cast<octulip::ipc::ShmHeader*>(rw.header())};
+    const auto orig_ver{hdr->version};
+    hdr->version = 999u;
+    EXPECT_FALSE(bad_attach.open(name, 256, 0x1234ULL, ShmMode::AttachReadOnly, false));
+    hdr->version = orig_ver;
+
+    const auto orig_magic{hdr->magic};
+    hdr->magic = 0xDEADBEEFULL;
+    EXPECT_FALSE(bad_attach.open(name, 256, 0x1234ULL, ShmMode::AttachReadOnly, false));
+    hdr->magic = orig_magic;
+
+    const auto orig_hb{hdr->header_bytes};
+    hdr->header_bytes = 8u;
+    EXPECT_FALSE(bad_attach.open(name, 256, 0x1234ULL, ShmMode::AttachReadOnly, false));
+    hdr->header_bytes = orig_hb;
+}
+
+TEST(IpcStorageHardening, ShmChannelsUnopenedBackpressureAndStress) {
+    using SeqCh = octulip::ipc::ShmSeqlockChannel<TestPayload56>;
+    using RingCh = octulip::ipc::ShmSpscChannel<uint64_t, 8>;
+
+    SeqCh seq_unopened;
+    TestPayload56 out_p{};
+    EXPECT_FALSE(seq_unopened.try_read(out_p));
+    EXPECT_FALSE(seq_unopened.try_read_bounded(out_p, 8));
+    EXPECT_EQ(seq_unopened.read().seq, 0u);
+    EXPECT_EQ(seq_unopened.sequence(), 0u);
+
+    const auto seq_name{unique_shm_name("oct_seq_h")};
+    SeqCh seq_pub;
+    ASSERT_TRUE(seq_pub.create(seq_name));
+    SeqCh seq_dup;
+    EXPECT_FALSE(seq_dup.create(seq_name)); // collision path
+    SeqCh seq_sub;
+    ASSERT_TRUE(seq_sub.attach_readonly(seq_name));
+    EXPECT_FALSE(seq_sub.try_read_bounded(out_p, 0)); // 0 spins -> false
+
+    std::atomic<bool> stop{false};
+    std::thread reader([&]() {
+        TestPayload56 snap{};
+        while (!stop.load(std::memory_order_acquire)) {
+            if (seq_sub.try_read_bounded(snap, 64)) {
+                for (uint64_t w : snap.w) {
+                    EXPECT_EQ(w, snap.seq * 3ULL + 7ULL);
+                }
+            }
+        }
+        const auto final_snap{seq_sub.read()};
+        for (uint64_t w : final_snap.w) {
+            EXPECT_EQ(w, final_snap.seq * 3ULL + 7ULL);
+        }
+    });
+    for (uint64_t i{1}; i <= 500; ++i) {
+        TestPayload56 p{};
+        p.seq = i;
+        for (auto& w : p.w) w = i * 3ULL + 7ULL;
+        seq_pub.publish(p);
+    }
+    stop.store(true, std::memory_order_release);
+    reader.join();
+    EXPECT_GE(seq_sub.sequence(), 1000u);
+
+    // SPSC unopened & full/empty/multi-wrap
+    RingCh ring_unopened;
+    uint64_t rv{0};
+    EXPECT_FALSE(ring_unopened.try_push(1));
+    EXPECT_FALSE(ring_unopened.try_pop(rv));
+    EXPECT_EQ(ring_unopened.size_approx(), 0u);
+
+    const auto ring_name{unique_shm_name("oct_ring_h")};
+    RingCh prod;
+    ASSERT_TRUE(prod.create(ring_name));
+    RingCh cons;
+    ASSERT_TRUE(cons.attach(ring_name));
+    EXPECT_EQ(RingCh::capacity(), 8u);
+    EXPECT_FALSE(cons.try_pop(rv));
+    for (uint64_t i{0}; i < 8; ++i) {
+        EXPECT_TRUE(prod.try_push(i));
+    }
+    EXPECT_FALSE(prod.try_push(999));
+    EXPECT_EQ(cons.size_approx(), 8u);
+    for (uint64_t i{0}; i < 8; ++i) {
+        EXPECT_TRUE(cons.try_pop(rv));
+        EXPECT_EQ(rv, i);
+    }
+    // Multi-wrap concurrent stress
+    std::thread p_t([&]() {
+        for (uint64_t i{1}; i <= 200; ++i) {
+            while (!prod.try_push(i)) {
+                std::this_thread::yield();
+            }
+        }
+    });
+    for (uint64_t i{1}; i <= 200; ++i) {
+        while (!cons.try_pop(rv)) {
+            std::this_thread::yield();
+        }
+        EXPECT_EQ(rv, i);
+    }
+    p_t.join();
+
+    // Concurrent ShmSeqlockChannel contention for try_read / try_read_bounded pause paths
+    std::atomic<bool> stop_seq{false};
+    std::thread seq_writer([&]() {
+        uint64_t k{501};
+        while (!stop_seq.load(std::memory_order_relaxed)) {
+            TestPayload56 p{};
+            p.seq = k;
+            for (auto& w : p.w) w = k * 3ULL + 7ULL;
+            seq_pub.publish(p);
+            ++k;
+        }
+    });
+    for (int i{0}; i < 2000; ++i) {
+        TestPayload56 snap{};
+        if (seq_sub.try_read(snap)) {
+            for (const uint64_t w : snap.w) {
+                EXPECT_EQ(w, snap.seq * 3ULL + 7ULL);
+            }
+        }
+        if (seq_sub.try_read_bounded(snap, 128)) {
+            for (const uint64_t w : snap.w) {
+                EXPECT_EQ(w, snap.seq * 3ULL + 7ULL);
+            }
+        }
+    }
+    stop_seq.store(true, std::memory_order_release);
+    seq_writer.join();
+}
+
+TEST(IpcStorageHardening, DuckDbMemoryLimitsVssAndQueries) {
+    using octulip::storage::DuckDBBridgeConfig;
+    using octulip::storage::DuckDBTelemetryBridge;
+    using octulip::storage::TelemetrySample;
+
+    // Invalid memory limits (exercises is_valid_memory_limit & is_valid_memory_unit)
+    const std::array<const char*, 9> bad_limits{
+        "", "123456789012345678901234567890123", "abc", "1.",
+        "64xyz", "64$b", "64abcd", "64.x", "1024zz"};
+    for (const char* lim : bad_limits) {
+        DuckDBBridgeConfig cfg{};
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = lim;
+        DuckDBTelemetryBridge bridge(cfg);
+        EXPECT_FALSE(bridge.start()) << "Should reject memory_limit=" << lim;
+    }
+
+    // Direct SpscRing edge capacities
+    {
+        octulip::storage::SpscRing<uint64_t> r0(0);
+        uint64_t tmp{0};
+        EXPECT_FALSE(r0.pop(tmp));
+        EXPECT_TRUE(r0.empty());
+        octulip::storage::SpscRing<uint64_t> rovf(std::numeric_limits<std::size_t>::max());
+        EXPECT_TRUE(rovf.empty());
+    }
+
+    // Valid memory unit suffixes (uppercase, lowercase, decimal)
+    const std::array<const char*, 12> good_limits{
+        "64MB", "64mb", "1.5GB", "128MiB", "256KB", "64KiB",
+        "1GB", "1048576B", "1024K", "64M", "1GiB", "1TB"};
+    for (const char* lim : good_limits) {
+        DuckDBBridgeConfig cfg{};
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = lim;
+        DuckDBTelemetryBridge bridge(cfg);
+        EXPECT_TRUE(bridge.start()) << "Should accept memory_limit=" << lim;
+        // Double start/stop idempotence
+        EXPECT_TRUE(bridge.start());
+        bridge.stop();
+        bridge.stop();
+    }
+    // Plain integer passes syntax check (unitless) but DuckDB rejects it at runtime.
+    {
+        DuckDBBridgeConfig cfg{};
+        cfg.db_path = ":memory:";
+        cfg.memory_limit = "1048576";
+        DuckDBTelemetryBridge bridge(cfg);
+        EXPECT_FALSE(bridge.start());
+    }
+
+    // Invalid DB path inside nonexistent directory
+    {
+        DuckDBBridgeConfig cfg{};
+        cfg.db_path = "__octulip_no_such_dir_cov__/bad/file.duckdb";
+        DuckDBTelemetryBridge bridge(cfg);
+        EXPECT_FALSE(bridge.start());
+    }
+
+    // Pre-start queries and ring overflow conservation
+    {
+        DuckDBBridgeConfig cfg{};
+        cfg.db_path = ":memory:";
+        cfg.enable_vss_hnsw = true;
+        cfg.flush_batch_size = 16;
+        cfg.idle_sleep_ms = 5;
+        cfg.ring_capacity = 64;
+        DuckDBTelemetryBridge bridge(cfg);
+
+        EXPECT_FALSE(bridge.query_recent_summary(10).ok);
+        EXPECT_TRUE(bridge.query_similar_states({1.0f, 0.5f, 0.1f, 0.9f}, 0, 10).empty());
+        EXPECT_TRUE(bridge.query_similar_states({1.0f, 0.5f, 0.1f, 0.9f}, 5, 0).empty());
+        EXPECT_TRUE(bridge.query_similar_states({0.0f, 0.0f, 0.0f, 0.0f}, 5, 10).empty());
+        EXPECT_TRUE(bridge.query_similar_states({std::numeric_limits<float>::quiet_NaN(), 1.0f, 0.0f, 0.0f}, 5, 10).empty());
+        EXPECT_TRUE(bridge.query_similar_states({1.0f, 0.5f, 0.1f, 0.9f}, 5, 10).empty());
+
+        // Overflow ring before start() to hit dropped_samples_ branch
+        TelemetrySample s{};
+        constexpr int kOverflowCount{96};
+        for (int i{0}; i < kOverflowCount; ++i) {
+            s.timestamp_ns = static_cast<uint64_t>(i + 1);
+            s.supervisor_active_bytes = 100;
+            s.supervisor_capacity_bytes = (i % 4 == 0) ? 0 : 1000;
+            s.p99_latency_us = (i % 5 == 0) ? 0.0f : static_cast<float>(i);
+            s.bandit_reward = (i % 7 == 0) ? std::numeric_limits<float>::quiet_NaN() : 0.8f;
+            (void)bridge.push_sample(s);
+        }
+        EXPECT_GT(bridge.dropped_count(), 0u);
+
+        ASSERT_TRUE(bridge.start());
+        std::this_thread::sleep_for(60ms);
+
+        // Push clean non-zero samples and let worker flush
+        for (uint64_t i{0}; i < 8; ++i) {
+            TelemetrySample clean{};
+            clean.timestamp_ns = 10000ULL + i;
+            clean.tasks_executed = 100 + i;
+            clean.supervisor_active_bytes = 512;
+            clean.supervisor_capacity_bytes = 1024;
+            clean.sentinel_isolations = static_cast<uint16_t>(i % 2);
+            clean.bandit_arm = static_cast<int32_t>(i % 4);
+            clean.p99_latency_us = 1.5f + static_cast<float>(i) * 0.25f;
+            clean.bandit_reward = 0.9f;
+            EXPECT_TRUE(bridge.push_sample(clean));
+        }
+        std::this_thread::sleep_for(80ms);
+
+        const auto sum0{bridge.query_recent_summary(0)};
+        EXPECT_EQ(sum0.sample_count, 0u);
+        const auto sum{bridge.query_recent_summary(50)};
+        EXPECT_TRUE(sum.ok);
+        EXPECT_GT(sum.sample_count, 0u);
+
+        const auto matches{bridge.query_similar_states({2.0f, 0.5f, 0.0f, 0.9f}, 3, 200)};
+        EXPECT_FALSE(matches.empty());
+
+        // Zero-norm/NaN-only batch exercises flush_vss_vectors empty-values early return
+        for (uint64_t i{0}; i < 4; ++i) {
+            TelemetrySample z{};
+            z.timestamp_ns = 20000ULL + i;
+            z.supervisor_active_bytes = 0;
+            z.supervisor_capacity_bytes = 0;
+            z.p99_latency_us = 0.0f;
+            z.bandit_reward = 0.0f;
+            EXPECT_TRUE(bridge.push_sample(z));
+        }
+        std::this_thread::sleep_for(50ms);
+
+        bridge.stop();
+        EXPECT_EQ(bridge.persisted_count() + bridge.dropped_count(),
+                  static_cast<uint64_t>(kOverflowCount) + 12u);
+    }
+
+    // File-backed DuckDB persistence sanity
+    {
+        const auto path{temp_db_path("persist")};
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        DuckDBBridgeConfig cfg{};
+        cfg.db_path = path;
+        cfg.flush_batch_size = 4;
+        cfg.idle_sleep_ms = 5;
+        DuckDBTelemetryBridge bridge(cfg);
+        if (bridge.start()) {
+            TelemetrySample s{};
+            s.timestamp_ns = 777;
+            s.p99_latency_us = 0.5f;
+            s.bandit_reward = 1.0f;
+            s.supervisor_active_bytes = 100;
+            s.supervisor_capacity_bytes = 200;
+            EXPECT_TRUE(bridge.push_sample(s));
+            std::this_thread::sleep_for(30ms);
+            bridge.stop();
+        }
+        std::filesystem::remove(path, ec);
+    }
+}
+
+TEST(IpcStorageHardening, HybridEngineIngestQueriesAndContention) {
+    octulip::storage::HybridDatabaseEngine engine;
+
+    auto make_cell = [](uint32_t seq) {
+        octulip::security::SecureCacheCell cell{};
+        cell.header.sequence_id = seq;
+        return cell;
+    };
+
+    // Out-of-window (0), valid in-order, out-of-order, duplicate
+    EXPECT_FALSE(engine.ingest_record(make_cell(0)));
+    EXPECT_TRUE(engine.ingest_record(make_cell(2)));
+    EXPECT_TRUE(engine.ingest_record(make_cell(1)));
+    EXPECT_FALSE(engine.ingest_record(make_cell(1)));
+    EXPECT_FALSE(engine.ingest_record(make_cell(100)));
+
+    // Analytical vs point queries
+    const auto r_count{engine.execute_query("SELECT COUNT(*) FROM t")};
+    EXPECT_TRUE(r_count.routed_to_duckdb);
+    EXPECT_GT(r_count.rows_affected, 0u);
+    EXPECT_TRUE(engine.execute_query("SELECT AVG(x) FROM t").routed_to_duckdb);
+    EXPECT_TRUE(engine.execute_query("SELECT SUM(x) FROM t").routed_to_duckdb);
+    EXPECT_TRUE(engine.execute_query("SELECT k FROM t GROUP BY k").routed_to_duckdb);
+    const auto r_pt{engine.execute_query("SELECT x FROM t WHERE id = 1")};
+    EXPECT_FALSE(r_pt.routed_to_duckdb);
+    EXPECT_EQ(r_pt.rows_affected, 1u);
+    EXPECT_EQ(engine.get_reads(), 5u);
+    EXPECT_GE(engine.get_writes(), 2u);
+
+    // Concurrent SpinGuard contention
+    std::vector<std::thread> threads;
+    for (int t{0}; t < 4; ++t) {
+        threads.emplace_back([&, t]() {
+            for (uint32_t i{3}; i <= 40; ++i) {
+                (void)engine.ingest_record(make_cell(i + static_cast<uint32_t>(t % 2)));
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    EXPECT_GT(engine.get_writes(), 2u);
+}

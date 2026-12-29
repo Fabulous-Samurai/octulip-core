@@ -176,12 +176,14 @@ jobs:
           llvm-profdata merge -sparse build-sonar/prof/*.profraw -o build-sonar/merged.profdata
           BINS=()
           while IFS= read -r exe; do
-            BINS+=(-object "$exe")
+            BINS+=("$exe")
           done < <(find build-sonar -maxdepth 2 -type f \( -executable -name "test_*" -o -name "liboctulip.so" \) | sort)
           if [ ${#BINS[@]} -gt 0 ]; then
-            llvm-cov show --num-threads=1 --show-branches=count "${BINS[@]}" -instr-profile=build-sonar/merged.profdata \
-              -ignore-filename-regex="(third_party|tests|build-sonar)/" \
-              > build-sonar/coverage.txt
+            python3 .github/scripts/merge_llvm_cov.py \
+              --profdata build-sonar/merged.profdata \
+              --repo-root "${{ github.workspace }}" \
+              --output build-sonar/coverage.txt \
+              --objects "${BINS[@]}"
           fi
 
       - name: Check SonarCloud token
