@@ -11,6 +11,7 @@ set -euo pipefail
 
 VERSION="2.4.2"
 OUTPUT_DIR=""
+LICENSE_PATH="${OCTULIP_LICENSE_FILE:-}"
 SKIP_ARCHIVE=0
 
 while [ "$#" -gt 0 ]; do
@@ -23,12 +24,16 @@ while [ "$#" -gt 0 ]; do
             OUTPUT_DIR="$2"
             shift 2
             ;;
+        --license-path)
+            LICENSE_PATH="$2"
+            shift 2
+            ;;
         --skip-archive)
             SKIP_ARCHIVE=1
             shift
             ;;
         -h|--help)
-            echo "Usage: $0 [--version 2.4.2] [--output-dir <dir>] [--skip-archive]"
+            echo "Usage: $0 [--version 2.4.2] [--output-dir <dir>] [--license-path <file>] [--skip-archive]"
             exit 0
             ;;
         *)
@@ -83,6 +88,28 @@ for f in "${ALLOWED_TOP_FILES[@]}"; do
         cp -p "${REPO_ROOT}/${f}" "${STAGE_DIR}/${f}"
     fi
 done
+
+RESOLVED_LICENSE=""
+if [ -n "${LICENSE_PATH}" ]; then
+    if [ ! -f "${LICENSE_PATH}" ]; then
+        echo "ERROR: Specified --license-path / OCTULIP_LICENSE_FILE not found: ${LICENSE_PATH}" >&2
+        exit 1
+    fi
+    RESOLVED_LICENSE="${LICENSE_PATH}"
+else
+    for cand in "${REPO_ROOT}/LICENSE" "${REPO_ROOT}/dist/octulip-core-example/LICENSE"; do
+        if [ -f "${cand}" ]; then
+            RESOLVED_LICENSE="${cand}"
+            break
+        fi
+    done
+fi
+if [ -z "${RESOLVED_LICENSE}" ]; then
+    echo "ERROR: Required LICENSE file not found (checked --license-path, OCTULIP_LICENSE_FILE, ${REPO_ROOT}/LICENSE, and ${REPO_ROOT}/dist/octulip-core-example/LICENSE)." >&2
+    exit 1
+fi
+cp -p "${RESOLVED_LICENSE}" "${STAGE_DIR}/LICENSE"
+echo "LICENSE   : ${RESOLVED_LICENSE}"
 
 ALLOWED_DIRS=(
     "include"
@@ -155,8 +182,12 @@ for d in "${ALLOWED_DIRS[@]}"; do
             ! -name "test_http_server_security.cpp" \
             ! -name "test_ws_bridge_security.cpp" \
             ! -name "test_cli_capi_security.cpp" \
+            ! -name "test_license_lifecycle.cpp" \
             ! -name "fuzz_model_loaders.cpp" \
             ! -name "test_python_tools_security.py" \
+            ! -name "private-extensions.yml" \
+            ! -name "ros2-stackc-bench.yml" \
+            ! -name "sonar-private.properties" \
             ! -name "octulip_keygen.cpp" \
             ! -name "generated-keys-*" \
             ! -name "*.symphony" \
@@ -187,6 +218,7 @@ done < <(find "${STAGE_DIR}" -type f -name "*.sh" -print0)
 
 REQUIRED_FILES=(
     "CMakeLists.txt"
+    "LICENSE"
     "README.md"
     "ARTIFACT_README.md"
     "CITATION.cff"
@@ -202,7 +234,7 @@ for req in "${REQUIRED_FILES[@]}"; do
     fi
 done
 
-FORBIDDEN_REGEX='^(extensions|paper|ue5|tools|ai|colony|gpu)(/|$)|^(AGENTS|TASKS)\.md$|^docs/status_report_|^security/(license_manager|ed25519_v2)\.hpp$|^c_api/octulip_ai\.(cpp|h)$|^examples/(bach_cli|mamba_cpp_cli|rwkv7_ide_server)\.cpp$|^benchmarks/octulip_full_showcase\.cpp$|^tests/(test_bach_engine|test_bandit|test_maestro_petri|test_mamba_hf_engine|test_rwkv7_engine|test_atomic_supervisor|test_sentinel_tcell|test_gpu_dispatch|test_sprint10_ai|test_octulip_industrial_suite|test_model_file_security|test_http_server_security|test_ws_bridge_security|test_cli_capi_security|fuzz_model_loaders)\.cpp$|^tests/test_python_tools_security\.py$|^specs/tla2tools\.jar$|^specs/.*_TTrace_|^specs/states/|(^|/)(\.lake|__pycache__)/|^benchmarks/sector_branch/mujoco/|(^|/)(build|build-[^/]+|build_[^/]+|dist)/|generated-keys-|\.(symphony|hdr|pyc)$'
+FORBIDDEN_REGEX='^(extensions|paper|ue5|tools|ai|colony|gpu)(/|$)|^(AGENTS|TASKS)\.md$|^docs/status_report_|^security/(license_manager|ed25519_v2)\.hpp$|^c_api/octulip_ai\.(cpp|h)$|^examples/(bach_cli|mamba_cpp_cli|rwkv7_ide_server)\.cpp$|^benchmarks/octulip_full_showcase\.cpp$|^tests/(test_bach_engine|test_bandit|test_maestro_petri|test_mamba_hf_engine|test_rwkv7_engine|test_atomic_supervisor|test_sentinel_tcell|test_gpu_dispatch|test_sprint10_ai|test_octulip_industrial_suite|test_model_file_security|test_http_server_security|test_ws_bridge_security|test_cli_capi_security|test_license_lifecycle|fuzz_model_loaders)\.cpp$|^tests/test_python_tools_security\.py$|^\.github/workflows/(private-extensions|ros2-stackc-bench)\.yml$|^sonar-private\.properties$|^specs/tla2tools\.jar$|^specs/.*_TTrace_|^specs/states/|(^|/)(\.lake|__pycache__)/|^benchmarks/sector_branch/mujoco/|(^|/)(build|build-[^/]+|build_[^/]+|dist)/|generated-keys-|\.(symphony|hdr|pyc)$'
 
 LEAKS=0
 STAGED_COUNT=0

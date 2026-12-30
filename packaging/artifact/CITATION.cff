@@ -4,7 +4,7 @@ message: "If you use Octulip Core or its formal verification artifact in academi
 type: software
 version: "2.4.2"
 date-released: "2026-12-30"
-license: Apache-2.0
+license: AGPL-3.0-only
 repository-code: "https://github.com/Fabulous-Samurai/octulip-core"
 url: "https://github.com/Fabulous-Samurai/octulip-core"
 abstract: >-

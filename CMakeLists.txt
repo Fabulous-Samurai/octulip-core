@@ -792,6 +792,11 @@ if(BUILD_TESTING AND GTest_FOUND)
   octulip_test(CoverageGaps      tests/test_coverage_gaps.cpp)
   target_compile_definitions(test_CoverageGaps PRIVATE OCTULIP_ENABLE_KEYGEN=1)
 
+  if(OCTULIP_ENABLE_LICENSING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_license_lifecycle.cpp")
+    octulip_test(LicenseLifecycle tests/test_license_lifecycle.cpp)
+    target_compile_definitions(test_LicenseLifecycle PRIVATE OCTULIP_ENABLE_KEYGEN=1)
+  endif()
+
   # --- Guvenlik regresyon testleri ---
   if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_file_security.cpp")
     octulip_test_hwy(SecurityModels tests/test_model_file_security.cpp)
@@ -925,6 +930,9 @@ if(BUILD_TESTING AND GTest_FOUND)
       set_tests_properties(${_fast_t} PROPERTIES LABELS "fast")
     endif()
   endforeach()
+  if(TARGET test_LicenseLifecycle)
+    set_tests_properties(LicenseLifecycle PROPERTIES LABELS "fast")
+  endif()
 
   foreach(_stress_t
       CoreRuntimeDuckDB BachEngine MaestroPetri Rwkv7Engine

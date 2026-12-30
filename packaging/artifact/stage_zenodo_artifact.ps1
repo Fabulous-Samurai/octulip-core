@@ -17,6 +17,7 @@
 param(
     [string]$Version = "2.4.2",
     [string]$OutputDir = "",
+    [string]$LicensePath = "",
     [switch]$SkipArchive
 )
 
@@ -113,8 +114,12 @@ $ExcludedFiles = @(
     "test_http_server_security.cpp",
     "test_ws_bridge_security.cpp",
     "test_cli_capi_security.cpp",
+    "test_license_lifecycle.cpp",
     "fuzz_model_loaders.cpp",
     "test_python_tools_security.py",
+    "private-extensions.yml",
+    "ros2-stackc-bench.yml",
+    "sonar-private.properties",
     "octulip_keygen.cpp",
     "generated-keys-*",
     "*.symphony",
@@ -141,8 +146,10 @@ $ForbiddenPatterns = @(
     "^c_api/octulip_ai\.(cpp|h)$",
     "^examples/(bach_cli|mamba_cpp_cli|rwkv7_ide_server)\.cpp$",
     "^benchmarks/octulip_full_showcase\.cpp$",
-    "^tests/(test_bach_engine|test_bandit|test_maestro_petri|test_mamba_hf_engine|test_rwkv7_engine|test_atomic_supervisor|test_sentinel_tcell|test_gpu_dispatch|test_sprint10_ai|test_octulip_industrial_suite|test_model_file_security|test_http_server_security|test_ws_bridge_security|test_cli_capi_security|fuzz_model_loaders)\.cpp$",
+    "^tests/(test_bach_engine|test_bandit|test_maestro_petri|test_mamba_hf_engine|test_rwkv7_engine|test_atomic_supervisor|test_sentinel_tcell|test_gpu_dispatch|test_sprint10_ai|test_octulip_industrial_suite|test_model_file_security|test_http_server_security|test_ws_bridge_security|test_cli_capi_security|test_license_lifecycle|fuzz_model_loaders)\.cpp$",
     "^tests/test_python_tools_security\.py$",
+    "^\.github/workflows/(private-extensions|ros2-stackc-bench)\.yml$",
+    "^sonar-private\.properties$",
     "^specs/tla2tools\.jar$",
     "^specs/.*_TTrace_",
     "^specs/states(/|$)",
@@ -185,6 +192,35 @@ foreach ($file in $AllowedTopLevelFiles) {
     }
 }
 
+# 1b. Resolve and copy LICENSE (required in artifact root)
+$ResolvedLicense = $null
+if (-not [string]::IsNullOrWhiteSpace($LicensePath)) {
+    if (-not (Test-Path -LiteralPath $LicensePath -PathType Leaf)) {
+        throw "Specified -LicensePath not found: $LicensePath"
+    }
+    $ResolvedLicense = (Resolve-Path -LiteralPath $LicensePath).Path
+} elseif (-not [string]::IsNullOrWhiteSpace($env:OCTULIP_LICENSE_FILE)) {
+    if (-not (Test-Path -LiteralPath $env:OCTULIP_LICENSE_FILE -PathType Leaf)) {
+        throw "OCTULIP_LICENSE_FILE not found: $($env:OCTULIP_LICENSE_FILE)"
+    }
+    $ResolvedLicense = (Resolve-Path -LiteralPath $env:OCTULIP_LICENSE_FILE).Path
+} else {
+    foreach ($cand in @(
+        (Join-Path $RepoRoot "LICENSE"),
+        (Join-Path $RepoRoot "dist\octulip-core-example\LICENSE")
+    )) {
+        if (Test-Path -LiteralPath $cand -PathType Leaf) {
+            $ResolvedLicense = (Resolve-Path -LiteralPath $cand).Path
+            break
+        }
+    }
+}
+if (-not $ResolvedLicense) {
+    throw "Required LICENSE file not found (checked -LicensePath, OCTULIP_LICENSE_FILE, '$RepoRoot\LICENSE', and '$RepoRoot\dist\octulip-core-example\LICENSE')."
+}
+Copy-Item -LiteralPath $ResolvedLicense -Destination (Join-Path $StageDir "LICENSE") -Force
+Write-Host "LICENSE   : $ResolvedLicense"
+
 # 2. Mirror allowlisted directories excluding private/build/cache files
 foreach ($dir in $AllowedDirs) {
     $src = Join-Path $RepoRoot $dir
@@ -219,6 +255,7 @@ Get-ChildItem -LiteralPath $StageDir -Recurse -File -Filter "*.sh" | ForEach-Obj
 # 5. Assert required open-core/artifact files exist & ZERO private leaks
 $RequiredFiles = @(
     "CMakeLists.txt",
+    "LICENSE",
     "README.md",
     "ARTIFACT_README.md",
     "CITATION.cff",
