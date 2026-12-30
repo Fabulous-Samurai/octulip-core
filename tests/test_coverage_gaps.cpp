@@ -27,6 +27,7 @@
 #include "security/adaptive_bloom_filter.hpp"
 #if __has_include("security/license_manager.hpp")
 #define OCTULIP_HAS_LICENSE_MANAGER_HEADER 1
+#include "c_api/octulip_c_api.h"
 #include "security/license_manager.hpp"
 #else
 #define OCTULIP_HAS_LICENSE_MANAGER_HEADER 0
@@ -240,37 +241,225 @@ TEST(CoverageGapsTest, EpochGuardGrainHarvestBackoff) {
 }
 
 #if OCTULIP_HAS_LICENSE_MANAGER_HEADER
+namespace {
+
+std::vector<std::uint8_t> hex_to_bytes(std::string_view hex) {
+    auto nib = [](char c) -> std::uint8_t {
+        if (c >= '0' && c <= '9') return static_cast<std::uint8_t>(c - '0');
+        if (c >= 'a' && c <= 'f') return static_cast<std::uint8_t>(10 + (c - 'a'));
+        if (c >= 'A' && c <= 'F') return static_cast<std::uint8_t>(10 + (c - 'A'));
+        return 0;
+    };
+    std::vector<std::uint8_t> out;
+    out.reserve(hex.size() / 2u);
+    for (std::size_t i = 0; i + 1u < hex.size(); i += 2u) {
+        out.push_back(static_cast<std::uint8_t>((nib(hex[i]) << 4u) | nib(hex[i + 1u])));
+    }
+    return out;
+}
+
+template <std::size_t N>
+std::array<std::uint8_t, N> hex_to_array(std::string_view hex) {
+    const auto v = hex_to_bytes(hex);
+    std::array<std::uint8_t, N> out{};
+    if (v.size() == N) {
+        std::copy_n(v.data(), N, out.data());
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(CoverageGapsTest, Ed25519Rfc8032TestVectors) {
+    namespace ed = octulip::security::ed25519;
+
+    struct Vector {
+        const char* name;
+        const char* sk_hex;
+        const char* pk_hex;
+        const char* msg_hex;
+        const char* sig_hex;
+    };
+
+    // Official RFC 8032 Section 7.1 Test Vectors: TEST 1, TEST 2, TEST 3, TEST SHA(abc)
+    static constexpr Vector kVectors[] = {
+        {
+            "TEST 1",
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "",
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        },
+        {
+            "TEST 2",
+            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "72",
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+        },
+        {
+            "TEST 3",
+            "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+            "af82",
+            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
+            "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
+        },
+        {
+            "TEST SHA(abc)",
+            "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42",
+            "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+            "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+            "dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b589"
+            "09351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704"
+        }
+    };
+
+    for (const auto& v : kVectors) {
+        const auto sk = hex_to_array<ed::kSeedBytes>(v.sk_hex);
+        const auto pk = hex_to_array<ed::kPublicKeyBytes>(v.pk_hex);
+        const auto msg = hex_to_bytes(v.msg_hex);
+        const auto sig = hex_to_array<ed::kSignatureBytes>(v.sig_hex);
+
+        EXPECT_EQ(ed::derive_public_key(sk), pk) << v.name;
+        EXPECT_EQ(ed::sign(sk, msg), sig) << v.name;
+        EXPECT_TRUE(ed::verify(pk, msg, sig)) << v.name;
+
+        // Flip 1 bit in signature -> must reject
+        auto bad_sig = sig;
+        bad_sig[63] ^= 0x01u;
+        EXPECT_FALSE(ed::verify(pk, msg, bad_sig)) << v.name;
+
+        // Flip 1 bit in public key -> must reject
+        auto bad_pk = pk;
+        bad_pk[0] ^= 0x01u;
+        EXPECT_FALSE(ed::verify(bad_pk, msg, sig)) << v.name;
+    }
+
+    // Reject non-canonical S >= L (S == L)
+    const auto pk1 = hex_to_array<ed::kPublicKeyBytes>(kVectors[0].pk_hex);
+    auto sig_non_canon_s = hex_to_array<ed::kSignatureBytes>(kVectors[0].sig_hex);
+    std::copy_n(ed::detail::kOrderLBytes.data(), 32u, sig_non_canon_s.data() + 32u);
+    EXPECT_FALSE(ed::verify(pk1, {}, sig_non_canon_s));
+
+    // Reject non-canonical -0 encoding (x=0, sign_bit=1) in public key
+    std::array<std::uint8_t, ed::kPublicKeyBytes> non_canon_neg_zero{};
+    non_canon_neg_zero[0] = 0x01u; // y = 1 => x = 0
+    non_canon_neg_zero[31] = 0x80u;
+    EXPECT_FALSE(ed::verify(non_canon_neg_zero, {}, hex_to_array<ed::kSignatureBytes>(kVectors[0].sig_hex)));
+}
+
 TEST(CoverageGapsTest, LicenseManagerRoundtripAndRejects) {
     using octulip::security::LicenseManager;
+    namespace ed = octulip::security::ed25519;
 
-    const auto ind = LicenseManager::generate_key("IND");
+    // Test-only Ed25519 seed matching LicenseManager::kTestEd25519PublicKey
+    static constexpr std::array<std::uint8_t, ed::kSeedBytes> kTestSeed{
+        0xf6, 0xf4, 0xa6, 0xe5, 0xc9, 0x7e, 0xfc, 0x93,
+        0x0a, 0xad, 0x1a, 0xa4, 0x14, 0x4c, 0xee, 0x14,
+        0xc3, 0x6a, 0x5b, 0x82, 0xe0, 0x23, 0x72, 0x3d,
+        0xab, 0xeb, 0x02, 0xeb, 0x26, 0x62, 0x98, 0xd2
+    };
+    ASSERT_EQ(ed::derive_public_key(kTestSeed), LicenseManager::kTestEd25519PublicKey);
+
+    auto make_payload = [](std::uint8_t tier, std::uint64_t issued, std::uint64_t expires, std::uint8_t tag) {
+        LicenseManager::PayloadV2 p{};
+        p.tier = tier;
+        p.flags = 0x0001u;
+        p.issued_unix_s = issued;
+        p.expires_unix_s = expires;
+        p.nonce = {tag, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
+        return p;
+    };
+
+    const auto ind = LicenseManager::sign_token_v2(kTestSeed, make_payload(1u, 1735516800ULL, 0ULL, 1u));
+    const auto jam = LicenseManager::sign_token_v2(kTestSeed, make_payload(2u, 1735516800ULL, 4102444800ULL, 2u));
+    const auto team = LicenseManager::sign_token_v2(kTestSeed, make_payload(3u, 1735516800ULL, 0ULL, 3u));
+
     const auto ind_info = LicenseManager::verify_full(ind);
     EXPECT_TRUE(ind_info.valid);
     EXPECT_EQ(ind_info.tier, LicenseManager::Tier::Indie);
+    EXPECT_STREQ(ind_info.tier_name, "indie");
     EXPECT_TRUE(LicenseManager::verify(ind));
 
-    const auto jam = LicenseManager::generate_key("JAM");
-    EXPECT_EQ(LicenseManager::verify_full(jam).tier, LicenseManager::Tier::Jam);
+    const auto jam_info = LicenseManager::verify_full(jam);
+    EXPECT_TRUE(jam_info.valid);
+    EXPECT_EQ(jam_info.tier, LicenseManager::Tier::Jam);
+    EXPECT_STREQ(jam_info.tier_name, "jam");
 
-    const auto team = LicenseManager::generate_key("TEAM");
-    EXPECT_EQ(LicenseManager::verify_full(team).tier, LicenseManager::Tier::Team);
+    const auto team_info = LicenseManager::verify_full(team);
+    EXPECT_TRUE(team_info.valid);
+    EXPECT_EQ(team_info.tier, LicenseManager::Tier::Team);
+    EXPECT_STREQ(team_info.tier_name, "team");
 
-    // Master test key
+    // C-API integration with Ed25519 v2 tokens
+    EXPECT_TRUE(octulip_verify_license(ind.c_str()));
+    EXPECT_EQ(octulip_get_license_tier(), OCTULIP_TIER_INDIE);
+    EXPECT_TRUE(octulip_verify_license(jam.c_str()));
+    EXPECT_EQ(octulip_get_license_tier(), OCTULIP_TIER_JAM);
+    EXPECT_TRUE(octulip_verify_license(team.c_str()));
+    EXPECT_EQ(octulip_get_license_tier(), OCTULIP_TIER_TEAM);
+
+    // Master test key (only valid in test builds with OCTULIP_ENABLE_TEST_LICENSE=1)
     EXPECT_TRUE(LicenseManager::verify_full("OCTU-LIP-TEST-0001-0002-0003-0004").valid);
 
-    // Tampered checksum char & non-alphabet char
-    auto bad_sum = ind;
-    bad_sum.back() = (bad_sum.back() == 'A') ? 'B' : 'A';
-    EXPECT_FALSE(LicenseManager::verify_full(bad_sum).valid);
-    auto bad_alpha = ind;
-    bad_alpha.back() = '!';
-    EXPECT_FALSE(LicenseManager::verify_full(bad_alpha).valid);
+    // Tampered payload base64url char -> must reject
+    auto tampered_payload = ind;
+    tampered_payload[10] = (tampered_payload[10] == 'A') ? 'B' : 'A';
+    EXPECT_FALSE(LicenseManager::verify_full(tampered_payload).valid);
 
-    // Format rejections
+    // Tampered signature base64url char -> must reject
+    auto tampered_sig = ind;
+    tampered_sig.back() = (tampered_sig.back() == 'A') ? 'B' : 'A';
+    EXPECT_FALSE(LicenseManager::verify_full(tampered_sig).valid);
+
+    // Expired token -> must reject
+    const auto expired = LicenseManager::sign_token_v2(kTestSeed, make_payload(1u, 100ULL, 1000ULL, 4u));
+    EXPECT_TRUE(LicenseManager::verify_full_at(expired, 1000ULL).valid);
+    EXPECT_FALSE(LicenseManager::verify_full_at(expired, 1001ULL).valid);
+    EXPECT_FALSE(LicenseManager::verify_full(expired).valid);
+
+    // Wrong signing seed -> must reject
+    std::array<std::uint8_t, ed::kSeedBytes> wrong_seed{};
+    wrong_seed[0] = 0x42u;
+    const auto wrong_sig_tok = LicenseManager::sign_token_v2(wrong_seed, make_payload(3u, 1735516800ULL, 0ULL, 5u));
+    EXPECT_FALSE(LicenseManager::verify_full(wrong_sig_tok).valid);
+
+    // Invalid payload metadata (wrong magic, wrong version, wrong tier) signed with valid key -> must reject
+    auto bad_magic = make_payload(1u, 0ULL, 0ULL, 6u);
+    bad_magic.magic = {'B', 'A', 'D', '!'};
+    EXPECT_FALSE(LicenseManager::verify_full(LicenseManager::sign_token_v2(kTestSeed, bad_magic)).valid);
+
+    auto bad_ver = make_payload(1u, 0ULL, 0ULL, 7u);
+    bad_ver.version = 1u;
+    EXPECT_FALSE(LicenseManager::verify_full(LicenseManager::sign_token_v2(kTestSeed, bad_ver)).valid);
+
+    auto bad_tier = make_payload(4u, 0ULL, 0ULL, 8u);
+    EXPECT_FALSE(LicenseManager::verify_full(LicenseManager::sign_token_v2(kTestSeed, bad_tier)).valid);
+
+    // Malformed base64url / padding / wrong lengths
+    EXPECT_FALSE(LicenseManager::verify_full("").valid);
     EXPECT_FALSE(LicenseManager::verify_full("SHORT").valid);
+    auto padded_tok = ind;
+    padded_tok[ind.size() - 1u] = '=';
+    EXPECT_FALSE(LicenseManager::verify_full(padded_tok).valid);
+    auto bad_char_tok = ind;
+    bad_char_tok[12] = '+';
+    EXPECT_FALSE(LicenseManager::verify_full(bad_char_tok).valid);
+    EXPECT_FALSE(LicenseManager::verify_full(ind + "A").valid);
+
+    // Legacy v1 checksum keys MUST be unconditionally rejected
+    EXPECT_FALSE(LicenseManager::verify_full("OCTU-IND-ABCDEFGHJKLMABCD").valid);
+    EXPECT_FALSE(LicenseManager::verify_full("OCTU-JAM-ABCDEFGHJKLMABCD").valid);
+    EXPECT_FALSE(LicenseManager::verify_full("OCTU-TEAM-ABCDEFGHJKLMABCD").valid);
     EXPECT_FALSE(LicenseManager::verify_full("XXXX-IND-1234567890123456").valid);
     EXPECT_FALSE(LicenseManager::verify_full("OCTU-FOO-1234567890123456").valid);
     EXPECT_FALSE(LicenseManager::verify_full("OCTU-IND-1234567890123").valid);
+    EXPECT_FALSE(octulip_verify_license("OCTU-IND-ABCDEFGHJKLMABCD"));
+    EXPECT_EQ(octulip_get_license_tier(), OCTULIP_TIER_TEAM); // unchanged after failed verify
 }
 #endif
 

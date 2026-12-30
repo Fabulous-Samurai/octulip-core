@@ -1,7 +1,4 @@
 # Targeted TSan suppressions for uninstrumented third-party shared libraries.
-# Prebuilt libduckdb.so is not compiled with -fsanitize=thread; TSan reports a
-# false-positive race between operator new and pthread_mutex_lock inside DuckDB.
-race:duckdb::PhysicalResultSink::Finalize
-race:duckdb::PhysicalResultSink::GetGlobalSinkState
-# False-positive race between PipelineFinishEvent::Schedule and shared_ptr release inside uninstrumented libduckdb.so.
-race:duckdb::PipelineFinishEvent::Schedule
+# Prebuilt libduckdb.so is not compiled with -fsanitize=thread; TSan reports
+# false-positive races on operator new/delete and internal synchronization inside duckdb::*.
+race:duckdb::

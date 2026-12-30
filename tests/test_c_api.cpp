@@ -15,7 +15,9 @@
 
 #include <gtest/gtest.h>
 #include "c_api/octulip_c_api.h"
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL) && OCTULIP_ENABLE_EXPERIMENTAL
 #include "c_api/octulip_ai.h"
+#endif
 #include "ecs/registry.hpp"
 #include "runtime/core_runtime_engine.hpp"
 
@@ -136,6 +138,7 @@ TEST(CApi, NullGuards) {
     EXPECT_FALSE(octulip_core_engine_is_pool_quarantined(nullptr, 0));
 }
 
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL) && OCTULIP_ENABLE_EXPERIMENTAL
 // ---------------------------------------------------------------------------
 // AI bandit null-guard assertions: valid handle + nullptr context → -1
 // ---------------------------------------------------------------------------
@@ -151,6 +154,7 @@ TEST(CApi, AiBanditNullGuards) {
 
     octulip_ai_bandit_destroy(bandit);
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // Runtime fingerprint JSON tiny buffer cap assertion: returns -2
@@ -601,6 +605,7 @@ TEST(CApi, BloomAndGpuNullGuardsAndLifecycle) {
     octulip_gpu_prepare(nullptr, nullptr, nullptr, nullptr, 1);
     EXPECT_EQ(octulip_gpu_get_block_count(nullptr), 0u);
 
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL) && OCTULIP_ENABLE_EXPERIMENTAL
     OctulipGpuHandle gpu = octulip_gpu_create();
     ASSERT_NE(gpu, nullptr);
     EXPECT_EQ(octulip_gpu_get_block_count(gpu), 0u);
@@ -622,6 +627,9 @@ TEST(CApi, BloomAndGpuNullGuardsAndLifecycle) {
     octulip_gpu_dispatch(gpu);
     EXPECT_EQ(octulip_gpu_get_block_count(gpu), 2u);
     octulip_gpu_destroy(gpu);
+#else
+    EXPECT_EQ(octulip_gpu_create(), nullptr);
+#endif
 }
 
 TEST(CApi, CoreEngineNullGuardsAndSummary) {

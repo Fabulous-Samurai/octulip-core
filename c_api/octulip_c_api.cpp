@@ -30,7 +30,13 @@
 
 // V1.4.0: Karargah Birleşimi
 #include "../security/adaptive_bloom_filter.hpp"
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL) && OCTULIP_ENABLE_EXPERIMENTAL && \
+    __has_include("../gpu/dispatch_kernel.hpp")
+#define OCTULIP_HAS_GPU_DISPATCH 1
 #include "../gpu/dispatch_kernel.hpp"
+#else
+#define OCTULIP_HAS_GPU_DISPATCH 0
+#endif
 
 #include <cstring>
 #include <memory>
@@ -716,33 +722,58 @@ OCTULIP_API void octulip_bloom_clear(OctulipBloomHandle bloom) {
 }
 
 OCTULIP_API OctulipGpuHandle octulip_gpu_create(void) {
+#if OCTULIP_HAS_GPU_DISPATCH
     try {
         return new (std::nothrow) octulip::gpu::GpuDispatcher();
     } catch (...) {
         return nullptr;
     }
+#else
+    return nullptr;
+#endif
 }
 
 OCTULIP_API void octulip_gpu_destroy(OctulipGpuHandle gpu) {
+#if OCTULIP_HAS_GPU_DISPATCH
     delete static_cast<octulip::gpu::GpuDispatcher*>(gpu);
+#else
+    (void)gpu;
+#endif
 }
 
 OCTULIP_API void octulip_gpu_prepare(OctulipGpuHandle gpu, const float* x, const float* y, const float* z, uint32_t count) {
+#if OCTULIP_HAS_GPU_DISPATCH
     auto* disp = static_cast<octulip::gpu::GpuDispatcher*>(gpu);
     if (!disp || !x || !y || !z) return;
 
     octulip::math::Vec3SOA soa{const_cast<float*>(x), const_cast<float*>(y), const_cast<float*>(z), count};
     disp->prepare_dispatch(soa, count);
+#else
+    (void)gpu;
+    (void)x;
+    (void)y;
+    (void)z;
+    (void)count;
+#endif
 }
 
 OCTULIP_API void octulip_gpu_dispatch(OctulipGpuHandle gpu) {
+#if OCTULIP_HAS_GPU_DISPATCH
     auto* disp = static_cast<octulip::gpu::GpuDispatcher*>(gpu);
     if (disp) disp->dispatch();
+#else
+    (void)gpu;
+#endif
 }
 
 OCTULIP_API uint32_t octulip_gpu_get_block_count(OctulipGpuHandle gpu) {
+#if OCTULIP_HAS_GPU_DISPATCH
     const auto* disp = static_cast<const octulip::gpu::GpuDispatcher*>(gpu);
     return disp ? disp->get_command_buffer().block_count : 0;
+#else
+    (void)gpu;
+    return 0;
+#endif
 }
 
 // --- CORE RUNTIME ENGINE C-API (v1.9.x) ---

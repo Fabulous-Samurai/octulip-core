@@ -2,8 +2,14 @@
 
 #include "../include/config.hpp"
 #include "../security/secure_cache_cell.hpp"
-#include "../ai/contextual_bandit.hpp"
 #include "../protocol/reorder_buffer.hpp"
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL) && OCTULIP_ENABLE_EXPERIMENTAL && \
+    __has_include("../ai/contextual_bandit.hpp")
+#define OCTULIP_HAS_CONTEXTUAL_BANDIT 1
+#include "../ai/contextual_bandit.hpp"
+#else
+#define OCTULIP_HAS_CONTEXTUAL_BANDIT 0
+#endif
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -43,7 +49,9 @@ private:
         SpinGuard& operator=(const SpinGuard&) = delete;
     };
 
+#if OCTULIP_HAS_CONTEXTUAL_BANDIT
     ai::FastContextualBandit bandit_{};
+#endif
     protocol::ReorderBuffer<16> ingest_buffer_{};
     std::atomic_flag op_lock_ = ATOMIC_FLAG_INIT;
 
@@ -64,6 +72,7 @@ public:
         }
 
         const uint64_t writes = total_writes_.fetch_add(1, std::memory_order_relaxed) + 1;
+#if OCTULIP_HAS_CONTEXTUAL_BANDIT
         const uint64_t reads = total_reads_.load(std::memory_order_relaxed);
 
         // Mevcut iş yükü özelliklerini hazırla
@@ -91,6 +100,12 @@ public:
 
         // Başarılı yönlendirme ödülü
         bandit_.update(action, context, 1.0f);
+#else
+        (void)writes;
+        while (auto committed = ingest_buffer_.commit_next()) {
+            (void)committed;
+        }
+#endif
         return true;
     }
 

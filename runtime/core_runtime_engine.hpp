@@ -20,9 +20,16 @@
 #include "core/work_stealing_runtime.h"
 #include "core/topology.h"
 #include "c_api/octulip_rt.h"
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL) && OCTULIP_ENABLE_EXPERIMENTAL && \
+    __has_include("ai/bandit.hpp") && __has_include("ai/pruning_engine.hpp") && \
+    __has_include("colony/sentinel_tcell.hpp")
+#define OCTULIP_HAS_EXPERIMENTAL 1
 #include "colony/sentinel_tcell.hpp"
 #include "ai/bandit.hpp"
 #include "ai/pruning_engine.hpp"
+#else
+#define OCTULIP_HAS_EXPERIMENTAL 0
+#endif
 #include "storage/duckdb_telemetry_bridge.hpp"
 
 #include <algorithm>
@@ -63,8 +70,11 @@ class CoreRuntimeEngine {
     static constexpr uint32_t kContextDim    = 4; // [ram_util, steal_ratio, latency_norm, miss_norm]
 
     explicit CoreRuntimeEngine(CoreEngineConfig cfg = {})
-    : cfg_(std::move(cfg)),
-    bandit_(kNumTuningArms, kContextDim, cfg_.bandit_alpha, cfg_.bandit_seed) {}
+    : cfg_(std::move(cfg))
+#if OCTULIP_HAS_EXPERIMENTAL
+    , bandit_(kNumTuningArms, kContextDim, cfg_.bandit_alpha, cfg_.bandit_seed)
+#endif
+    {}
 
     ~CoreRuntimeEngine() {
         shutdown();
@@ -184,6 +194,7 @@ class CoreRuntimeEngine {
         }
     }
 
+#if OCTULIP_HAS_EXPERIMENTAL
     // SentinelTCell: Bir havuzda bozulma/anomali tespit edildiginde havuzu karantinaya alir
     bool inspect_and_defend_pool(uint8_t pool_id, bool anomaly_detected) noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
@@ -226,6 +237,31 @@ class CoreRuntimeEngine {
         }
         return true;
     }
+#else
+    bool inspect_and_defend_pool(uint8_t pool_id, bool anomaly_detected) noexcept {
+        if (pool_id >= core::POOL_COUNT) return false;
+        std::scoped_lock lock(state_mutex_);
+        if (!anomaly_detected) return false;
+        const auto bit = static_cast<uint8_t>(1u << pool_id);
+        const uint8_t prev =
+            std::atomic_ref<uint8_t>(quarantined_mask_).fetch_or(bit, std::memory_order_acq_rel);
+        if ((prev & bit) == 0u) {
+            ++sentinel_isolations_;
+            return true;
+        }
+        return false;
+    }
+
+    bool heal_pool(uint8_t pool_id) noexcept {
+        if (pool_id >= core::POOL_COUNT) return false;
+        std::scoped_lock lock(state_mutex_);
+        const auto bit = static_cast<uint8_t>(1u << pool_id);
+        const uint8_t prev = std::atomic_ref<uint8_t>(quarantined_mask_)
+                                 .fetch_and(static_cast<uint8_t>(~bit),
+                                            std::memory_order_acq_rel);
+        return (prev & bit) != 0u;
+    }
+#endif
 
     [[nodiscard]] bool is_pool_quarantined(uint8_t pool_id) const noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
@@ -234,6 +270,7 @@ class CoreRuntimeEngine {
         return (mask & static_cast<std::byte>(static_cast<uint8_t>(1u << pool_id))) != std::byte{0};
     }
 
+#if OCTULIP_HAS_EXPERIMENTAL
     [[nodiscard]] uint8_t route_optimal_pool(uint8_t preferred_pool) const noexcept {
         if (preferred_pool >= core::POOL_COUNT) return 0;
 
@@ -251,6 +288,38 @@ class CoreRuntimeEngine {
         }
         return ai::MemoryPruningEngine::find_optimal_reroute(state, preferred_pool);
     }
+#else
+    [[nodiscard]] uint8_t route_optimal_pool(uint8_t preferred_pool) const noexcept {
+        if (preferred_pool >= core::POOL_COUNT) return 0;
+
+        const bool preferred_quarantined = is_pool_quarantined(preferred_pool);
+        const size_t pref_cap = supervisor_.slab_capacity(preferred_pool);
+        const size_t pref_act = supervisor_.slab_active_count(preferred_pool);
+        if (!preferred_quarantined && pref_cap > 0 && (pref_act * 4) < (pref_cap * 3)) {
+            return preferred_pool;
+        }
+
+        uint8_t best_pool = preferred_pool;
+        double best_occ = 2.0;
+        for (uint8_t e = 0; e < 3; ++e) {
+            const auto neighbor = static_cast<uint8_t>(preferred_pool ^ (1u << e));
+            if (neighbor >= core::POOL_COUNT || is_pool_quarantined(neighbor)) {
+                continue;
+            }
+            const size_t cap = supervisor_.slab_capacity(neighbor);
+            const size_t act = supervisor_.slab_active_count(neighbor);
+            if (cap == 0 || act >= cap) {
+                continue;
+            }
+            const double occ = static_cast<double>(act) / static_cast<double>(cap);
+            if (occ < best_occ) {
+                best_occ = occ;
+                best_pool = neighbor;
+            }
+        }
+        return best_pool;
+    }
+#endif
 
     [[nodiscard]] core::BankPayload* acquire_slab(uint8_t preferred_pool,
                                                   uint8_t* actual_pool_out = nullptr) noexcept {
@@ -309,10 +378,14 @@ class CoreRuntimeEngine {
 
         {
             std::scoped_lock lock(state_mutex_);
+#if OCTULIP_HAS_EXPERIMENTAL
             if (has_prev_ctx_) {
                 bandit_.update(current_arm_, prev_ctx_.data(), static_cast<double>(reward));
             }
             current_arm_  = bandit_.choose(ctx.data());
+#else
+            current_arm_  = 1;
+#endif
             prev_ctx_     = ctx;
             has_prev_ctx_ = true;
             sample.sentinel_isolations = sentinel_isolations_;
@@ -323,7 +396,11 @@ class CoreRuntimeEngine {
 
     [[nodiscard]] int32_t active_bandit_arm() const noexcept {
         std::scoped_lock lock(state_mutex_);
+#if OCTULIP_HAS_EXPERIMENTAL
         return has_prev_ctx_ ? bandit_.last_arm() : static_cast<int32_t>(current_arm_);
+#else
+        return static_cast<int32_t>(current_arm_);
+#endif
     }
 
     [[nodiscard]] TuningProfile active_tuning_profile() const noexcept {
@@ -342,8 +419,10 @@ class CoreRuntimeEngine {
     [[nodiscard]] backend::PinnedMemoryArena& pinned_arena() noexcept { return pinned_arena_; }
     [[nodiscard]] core::WorkStealingRuntime& work_runtime() noexcept { return *runtime_; }
     [[nodiscard]] storage::DuckDBTelemetryBridge& telemetry() noexcept { return *telemetry_; }
+#if OCTULIP_HAS_EXPERIMENTAL
     [[nodiscard]] ai::LinUcbBandit& bandit() noexcept { return bandit_; }
     [[nodiscard]] const colony::SentinelTCell<core::POOL_COUNT>& sentinel() const noexcept { return sentinel_; }
+#endif
     [[nodiscard]] bool is_memory_locked() const noexcept { return pinned_arena_.is_locked(); }
     [[nodiscard]] bool is_arena_backed() const noexcept {
         return initialized_.load(std::memory_order_acquire) && supervisor_.is_arena_backed();
@@ -390,7 +469,9 @@ class CoreRuntimeEngine {
     std::unique_ptr<core::WorkStealingRuntime> runtime_;
 std::unique_ptr<storage::DuckDBTelemetryBridge> telemetry_;
 
+#if OCTULIP_HAS_EXPERIMENTAL
 colony::SentinelTCell<core::POOL_COUNT> sentinel_{};
+#endif
 uint8_t quarantined_mask_{0};
 uint16_t sentinel_isolations_{0};
 
@@ -398,7 +479,9 @@ uint64_t rt_start_ovh_{0};
 uint64_t rt_end_ovh_{0};
 OctulipRtDiagnosis rt_diag_{};
 
+#if OCTULIP_HAS_EXPERIMENTAL
 ai::LinUcbBandit bandit_;
+#endif
 uint32_t current_arm_{1};
 std::array<float, kContextDim> prev_ctx_{};
 bool has_prev_ctx_{false};

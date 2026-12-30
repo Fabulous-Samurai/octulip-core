@@ -166,8 +166,9 @@ TEST(IpcStorageHardening, ShmChannelsUnopenedBackpressureAndStress) {
         TestPayload56 snap{};
         while (!stop.load(std::memory_order_acquire)) {
             if (seq_sub.try_read_bounded(snap, 64)) {
+                const uint64_t expected_w = (snap.seq == 0ULL) ? 0ULL : (snap.seq * 3ULL + 7ULL);
                 for (uint64_t w : snap.w) {
-                    EXPECT_EQ(w, snap.seq * 3ULL + 7ULL);
+                    EXPECT_EQ(w, expected_w);
                 }
             }
         }

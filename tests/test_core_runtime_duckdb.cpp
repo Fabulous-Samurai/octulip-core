@@ -560,8 +560,11 @@ int main() {
 
     // 2b. Karantina -> Komsu Lagrange Yonlendirme -> Tam Komsu Doyumu -> heal_pool() Akisi
     const bool isolated = engine.inspect_and_defend_pool(2, true);
-    if (!isolated || !engine.is_pool_quarantined(2) ||
-        engine.sentinel().get_sphere_state() != octulip::colony::SphereState::Isolated) {
+    if (!isolated || !engine.is_pool_quarantined(2)
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL) && OCTULIP_ENABLE_EXPERIMENTAL
+        || engine.sentinel().get_sphere_state() != octulip::colony::SphereState::Isolated
+#endif
+    ) {
         std::cerr << "HATA: Pool 2 karantinaya alinamadi!\n";
         engine.shutdown();
         return 4;
@@ -593,8 +596,11 @@ int main() {
 
     // Komsulari iyilestir: Pool 2 hala karantinada oldugu icin kure henuz Isolated kalmali
     if (!engine.heal_pool(0) || !engine.heal_pool(3) || !engine.heal_pool(6) ||
-        !engine.is_pool_quarantined(2) ||
-        engine.sentinel().get_sphere_state() != octulip::colony::SphereState::Isolated) {
+        !engine.is_pool_quarantined(2)
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL) && OCTULIP_ENABLE_EXPERIMENTAL
+        || engine.sentinel().get_sphere_state() != octulip::colony::SphereState::Isolated
+#endif
+    ) {
         std::cerr << "HATA: Kismi heal_pool sonrasi karantina durumu bozuldu!\n";
         engine.shutdown();
         return 8;
@@ -602,7 +608,9 @@ int main() {
 
     // Son karantinali havuz (Pool 2) iyilestirilince mitosis() tetiklenip Orbiting'e donmeli
     if (!engine.heal_pool(2) || engine.is_pool_quarantined(2) ||
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL) && OCTULIP_ENABLE_EXPERIMENTAL
         engine.sentinel().get_sphere_state() != octulip::colony::SphereState::Orbiting ||
+#endif
         engine.heal_pool(2)) {
         std::cerr << "HATA: Tum karantinalar temizlenince mitosis/Orbiting donusu basarisiz!\n";
         engine.shutdown();
@@ -663,7 +671,7 @@ int main() {
     const auto summary = engine.telemetry().query_recent_summary(100);
     const auto profile = engine.active_tuning_profile();
     std::cout << "[3/4] Tamamlanan Gorev: " << counter.load()
-        << " | Active Arm: " << engine.bandit().last_arm()
+        << " | Active Arm: " << engine.active_bandit_arm()
         << " (chunk=" << profile.ecs_chunk_size << ")\n";
     std::cout << "[4/4] DuckDB Persisted: " << engine.telemetry().persisted_count()
         << " | Dropped: " << engine.telemetry().dropped_count()

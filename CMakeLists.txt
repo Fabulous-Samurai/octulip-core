@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.31...4.5)
 
-project(Octulip VERSION 2.4.1 LANGUAGES C CXX)
+project(Octulip VERSION 2.4.2 LANGUAGES C CXX)
 
 
 
@@ -97,8 +97,62 @@ if(NOT WIN32)
 endif()
 
 # ---------------------------------------------------------------------------
+# 1b. HEADER-ONLY & EXPERIMENTAL SEAM OPTIONS (Phase 4)
+# ---------------------------------------------------------------------------
+if(PROJECT_IS_TOP_LEVEL)
+  set(_octulip_header_only_default OFF)
+else()
+  set(_octulip_header_only_default ON)
+endif()
+option(OCTULIP_HEADER_ONLY
+       "Build only the zero-dependency header-only octulip_core target"
+       ${_octulip_header_only_default})
+option(OCTULIP_BUILD_SHARED
+       "Build shared octulip library even when OCTULIP_HEADER_ONLY is ON"
+       OFF)
 
-# 1b. WINDOWS SDK / CLANG INTRINSIC UYUM KATMANI
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ai/bandit.hpp" AND NOT OCTULIP_HEADER_ONLY)
+  set(_octulip_experimental_default ON)
+else()
+  set(_octulip_experimental_default OFF)
+endif()
+option(OCTULIP_ENABLE_EXPERIMENTAL
+       "Enable experimental AI, colony, and GPU modules"
+       ${_octulip_experimental_default})
+if(OCTULIP_ENABLE_EXPERIMENTAL AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ai/bandit.hpp")
+  message(STATUS "ai/bandit.hpp not found; disabling OCTULIP_ENABLE_EXPERIMENTAL")
+  set(OCTULIP_ENABLE_EXPERIMENTAL OFF CACHE BOOL "Enable experimental AI, colony, and GPU modules" FORCE)
+endif()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+target_compile_definitions(octulip_compiler_flags INTERFACE
+    OCTULIP_ENABLE_EXPERIMENTAL=$<IF:$<BOOL:${OCTULIP_ENABLE_EXPERIMENTAL}>,1,0>
+)
+
+# Zero-dependency header-only core target (for downstream robotics / ROS 2 / C++ consumers)
+add_library(octulip_core INTERFACE)
+add_library(Octulip::octulip_core ALIAS octulip_core)
+target_include_directories(octulip_core INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/octulip>
+)
+target_compile_features(octulip_core INTERFACE cxx_std_26)
+target_compile_definitions(octulip_core INTERFACE
+    OCTULIP_ENABLE_EXPERIMENTAL=$<IF:$<BOOL:${OCTULIP_ENABLE_EXPERIMENTAL}>,1,0>
+)
+if(NOT WIN32)
+  target_link_libraries(octulip_core INTERFACE Threads::Threads)
+endif()
+
+if(NOT OCTULIP_HEADER_ONLY OR OCTULIP_BUILD_SHARED)
+
+# ---------------------------------------------------------------------------
+
+# 1c. WINDOWS SDK / CLANG INTRINSIC UYUM KATMANI
 
 # ---------------------------------------------------------------------------
 
@@ -248,32 +302,27 @@ if(OCTULIP_ENABLE_LICENSING AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/security
   set(OCTULIP_ENABLE_LICENSING OFF CACHE BOOL "Enable commercial LicenseManager in C-API" FORCE)
 endif()
 
-# Zero-dependency header-only core target (for downstream robotics / ROS 2 / C++ consumers)
-add_library(octulip_core INTERFACE)
-add_library(Octulip::octulip_core ALIAS octulip_core)
-target_include_directories(octulip_core INTERFACE
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/octulip>
-)
-target_compile_features(octulip_core INTERFACE cxx_std_26)
-
 # ---------------------------------------------------------------------------
 
 # 3. ANA KÜTÜPHANE (OCTULIP SHARED)
 
 # ---------------------------------------------------------------------------
 
-add_library(octulip SHARED
+set(_octulip_shared_sources
 
     c_api/octulip_c_api.cpp
 
     c_api/octulip_rt.cpp
 
-    c_api/octulip_ai.cpp
-
 )
+
+if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/c_api/octulip_ai.cpp")
+
+  list(APPEND _octulip_shared_sources c_api/octulip_ai.cpp)
+
+endif()
+
+add_library(octulip SHARED ${_octulip_shared_sources})
 
 
 
@@ -336,31 +385,41 @@ endif()
 
 
 
+endif() # NOT OCTULIP_HEADER_ONLY OR OCTULIP_BUILD_SHARED
+
 # ---------------------------------------------------------------------------
 
 # 4. KURULUM (INSTALL) VE PAKETLEME
 
 # ---------------------------------------------------------------------------
 
-include(GNUInstallDirs)
+if(NOT OCTULIP_HEADER_ONLY OR OCTULIP_BUILD_SHARED)
 
-include(CMakePackageConfigHelpers)
+  install(TARGETS octulip octulip_core
 
+      EXPORT OctulipTargets
 
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
 
-install(TARGETS octulip octulip_core
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
 
-    EXPORT OctulipTargets
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  )
 
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+else()
 
-    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+  install(TARGETS octulip_core
 
-)
+      EXPORT OctulipTargets
+
+      INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+
+  )
+
+endif()
 
 
 
@@ -372,30 +431,45 @@ install(FILES c_api/octulip_c_api.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octu
 
 install(FILES c_api/octulip_rt.h     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip)
 
-install(FILES c_api/octulip_ai.h     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip)
-
 install(FILES
     c_api/octulip_c_api.h
     c_api/octulip_rt.h
-    c_api/octulip_ai.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/c_api
 )
+
+if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/c_api/octulip_ai.h")
+
+  install(FILES c_api/octulip_ai.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip)
+
+  install(FILES c_api/octulip_ai.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/c_api)
+
+endif()
 
 install(DIRECTORY backend/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/backend    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 
 install(DIRECTORY core/       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/core       FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 
+install(DIRECTORY ecs/        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/ecs        FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
 install(DIRECTORY supervisor/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/supervisor FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 
 install(DIRECTORY protocol/   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/protocol   FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 
-install(DIRECTORY colony/     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/colony     FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/colony")
+
+  install(DIRECTORY colony/   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/colony     FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
+endif()
 
 install(DIRECTORY simd/       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/simd       FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 
-install(DIRECTORY ai/         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/ai         FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ai")
 
-install(DIRECTORY security/   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/security   FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp" PATTERN "license_manager.hpp" EXCLUDE)
+  install(DIRECTORY ai/       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/ai         FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+
+endif()
+
+install(DIRECTORY security/   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/security   FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp" PATTERN "license_manager.hpp" EXCLUDE PATTERN "ed25519*" EXCLUDE)
 
 install(DIRECTORY runtime/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/runtime    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 
@@ -456,6 +530,8 @@ install(FILES
 # 5. TESTLER
 
 # ---------------------------------------------------------------------------
+
+if(NOT OCTULIP_HEADER_ONLY OR OCTULIP_BUILD_SHARED)
 
 include(CTest)
 
@@ -525,7 +601,7 @@ endif()
 
 
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bach_engine.cpp")
+if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bach_engine.cpp")
 
   octulip_test_plain(BachEngine tests/test_bach_engine.cpp)
 
@@ -533,7 +609,7 @@ endif()
 
 
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_maestro_petri.cpp")
+if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_maestro_petri.cpp")
 
   octulip_test_plain(MaestroPetri tests/test_maestro_petri.cpp)
 
@@ -541,7 +617,7 @@ endif()
 
 
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rwkv7_engine.cpp")
+if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rwkv7_engine.cpp")
 
   octulip_test_plain(Rwkv7Engine tests/test_rwkv7_engine.cpp)
 
@@ -580,15 +656,19 @@ if(BUILD_TESTING AND GTest_FOUND)
 
   octulip_test(RtGuard           tests/test_rt_guard.cpp)
 
-  octulip_test(Bandit            tests/test_bandit.cpp)
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bandit.cpp")
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_octulip_industrial_suite.cpp")
+    octulip_test(Bandit          tests/test_bandit.cpp)
+
+  endif()
+
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_octulip_industrial_suite.cpp")
 
     octulip_test_hwy(IndustrialSuite tests/test_octulip_industrial_suite.cpp)
 
   endif()
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mamba_hf_engine.cpp")
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mamba_hf_engine.cpp")
 
     octulip_test_hwy(MambaHfEngine tests/test_mamba_hf_engine.cpp)
 
@@ -620,11 +700,19 @@ if(BUILD_TESTING AND GTest_FOUND)
 
   # --- Koloni sistemleri ---
 
-  octulip_test(AtomicSupervisor  tests/test_atomic_supervisor.cpp)
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_atomic_supervisor.cpp")
+
+    octulip_test(AtomicSupervisor  tests/test_atomic_supervisor.cpp)
+
+  endif()
 
   octulip_test(CellularAllocator tests/test_cellular_allocator.cpp)
 
-  octulip_test(SentinelTCell     tests/test_sentinel_tcell.cpp)
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sentinel_tcell.cpp")
+
+    octulip_test(SentinelTCell     tests/test_sentinel_tcell.cpp)
+
+  endif()
 
 
 
@@ -636,7 +724,11 @@ if(BUILD_TESTING AND GTest_FOUND)
 
   octulip_test(BloomFilter       tests/test_bloom_filter.cpp)
 
-  octulip_test_hwy(GpuDispatch   tests/test_gpu_dispatch.cpp)
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gpu_dispatch.cpp")
+
+    octulip_test_hwy(GpuDispatch   tests/test_gpu_dispatch.cpp)
+
+  endif()
 
   octulip_test(V140Consolidation tests/test_v1_4_0_consolidation.cpp)
 
@@ -644,24 +736,28 @@ if(BUILD_TESTING AND GTest_FOUND)
 
   # --- WCET Benchmark ---
 
-  add_executable(benchmark_wcet tests/benchmark_wcet.cpp)
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/c_api/octulip_ai.h")
 
-  target_link_libraries(benchmark_wcet PRIVATE
+    add_executable(benchmark_wcet tests/benchmark_wcet.cpp)
 
-      octulip octulip_compiler_flags GTest::gtest GTest::gtest_main)
+    target_link_libraries(benchmark_wcet PRIVATE
 
-  if(WIN32)
+        octulip octulip_compiler_flags GTest::gtest GTest::gtest_main)
 
-    target_link_libraries(benchmark_wcet PRIVATE powrprof)
+    if(WIN32)
+
+      target_link_libraries(benchmark_wcet PRIVATE powrprof)
+
+    endif()
+
+    add_test(NAME WCET COMMAND benchmark_wcet)
+    # NOT: WCET ve yuksek oncelikli RT testleri Windows DWM/arayuzunu kilitlememek
+    # icin seri calistirilmalidir (Intel Core Ultra 7 255U: P=2, E=10).
+    # `ctest -j` yerine `ctest --test-dir build --output-on-failure` kullanin.
+    # Bu ozellik degistiginde `cmake -S . -B build` ile yeniden configure edin.
+    set_tests_properties(WCET PROPERTIES RUN_SERIAL TRUE)
 
   endif()
-
-  add_test(NAME WCET COMMAND benchmark_wcet)
-  # NOT: WCET ve yuksek oncelikli RT testleri Windows DWM/arayuzunu kilitlememek
-  # icin seri calistirilmalidir (Intel Core Ultra 7 255U: P=2, E=10).
-  # `ctest -j` yerine `ctest --test-dir build --output-on-failure` kullanin.
-  # Bu ozellik degistiginde `cmake -S . -B build` ile yeniden configure edin.
-  set_tests_properties(WCET PROPERTIES RUN_SERIAL TRUE)
 
 
 
@@ -673,7 +769,11 @@ if(BUILD_TESTING AND GTest_FOUND)
 
   octulip_test_plain(Sprint9Reorder tests/sprint9_reorder_buffer.cpp)
 
-  octulip_test_plain(Sprint10Ai  tests/test_sprint10_ai.cpp)
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sprint10_ai.cpp")
+
+    octulip_test_plain(Sprint10Ai  tests/test_sprint10_ai.cpp)
+
+  endif()
 
 
 
@@ -693,14 +793,18 @@ if(BUILD_TESTING AND GTest_FOUND)
   target_compile_definitions(test_CoverageGaps PRIVATE OCTULIP_ENABLE_KEYGEN=1)
 
   # --- Guvenlik regresyon testleri ---
-  octulip_test_hwy(SecurityModels tests/test_model_file_security.cpp)
-
-  octulip_test_hwy(SecurityHTTPServer tests/test_http_server_security.cpp)
-  if(WIN32)
-    target_link_libraries(test_SecurityHTTPServer PRIVATE ws2_32)
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_file_security.cpp")
+    octulip_test_hwy(SecurityModels tests/test_model_file_security.cpp)
   endif()
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/ws_telemetry_bridge/ws_telemetry_bridge.cpp")
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/rwkv7_ide_server.cpp" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_http_server_security.cpp")
+    octulip_test_hwy(SecurityHTTPServer tests/test_http_server_security.cpp)
+    if(WIN32)
+      target_link_libraries(test_SecurityHTTPServer PRIVATE ws2_32)
+    endif()
+  endif()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/ws_telemetry_bridge/ws_telemetry_bridge.cpp" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ws_bridge_security.cpp")
     add_executable(test_SecurityWSBridge tests/test_ws_bridge_security.cpp)
     target_include_directories(test_SecurityWSBridge PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -714,7 +818,7 @@ if(BUILD_TESTING AND GTest_FOUND)
     add_test(NAME SecurityWSBridge COMMAND test_SecurityWSBridge)
   endif()
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_capi_security.cpp")
     add_executable(test_SecurityCliCapi tests/test_cli_capi_security.cpp)
     target_include_directories(test_SecurityCliCapi PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -785,7 +889,7 @@ if(BUILD_TESTING AND GTest_FOUND)
 
   # --- Model loader fuzzer (libFuzzer, Clang only, OFF by default) ---
   option(OCTULIP_BUILD_FUZZERS "Build libFuzzer targets for model loaders (Clang only)" OFF)
-  if(OCTULIP_BUILD_FUZZERS)
+  if(OCTULIP_BUILD_FUZZERS AND OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz_model_loaders.cpp")
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
       add_executable(fuzz_model_loaders tests/fuzz_model_loaders.cpp)
       target_include_directories(fuzz_model_loaders PRIVATE
@@ -822,18 +926,22 @@ if(BUILD_TESTING AND GTest_FOUND)
     endif()
   endforeach()
 
-  set_tests_properties(
+  foreach(_stress_t
       CoreRuntimeDuckDB BachEngine MaestroPetri Rwkv7Engine
       sprint3_concurrency_tsan sprint6_general_hpc_tests
       WorkStealing IndustrialSuite MambaHfEngine ECSParallel
-      Sprint10Ai FullPipelineStress
-      PROPERTIES LABELS "stress"
-  )
+      Sprint10Ai FullPipelineStress)
+    if(TEST ${_stress_t})
+      set_tests_properties(${_stress_t} PROPERTIES LABELS "stress")
+    endif()
+  endforeach()
 
-  set_tests_properties(
-      WCET
-      PROPERTIES LABELS "wcet;stress" RUN_SERIAL TRUE
-  )
+  if(TEST WCET)
+    set_tests_properties(
+        WCET
+        PROPERTIES LABELS "wcet;stress" RUN_SERIAL TRUE
+    )
+  endif()
 
   # Previously quarantined legacy tests are now re-enabled after ownership & codec fixes.
 
@@ -861,7 +969,7 @@ if(BUILD_BENCHMARKS)
 
   target_link_libraries(benchmark_boids PRIVATE octulip octulip_compiler_flags)
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/octulip_full_showcase.cpp")
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/octulip_full_showcase.cpp")
 
     add_executable(octulip_showcase benchmarks/octulip_full_showcase.cpp)
 
@@ -915,7 +1023,7 @@ if(BUILD_EXAMPLES)
 
   target_link_libraries(quickstart PRIVATE octulip octulip_compiler_flags)
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/bach_cli.cpp")
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/bach_cli.cpp")
 
     add_executable(bach_cli_cpp examples/bach_cli.cpp)
 
@@ -923,7 +1031,7 @@ if(BUILD_EXAMPLES)
 
   endif()
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/mamba_cpp_cli.cpp")
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/mamba_cpp_cli.cpp")
 
     add_executable(mamba_cpp_cli examples/mamba_cpp_cli.cpp)
 
@@ -931,7 +1039,7 @@ if(BUILD_EXAMPLES)
 
   endif()
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/rwkv7_ide_server.cpp")
+  if(OCTULIP_ENABLE_EXPERIMENTAL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/rwkv7_ide_server.cpp")
 
     add_executable(octulip_ide_server examples/rwkv7_ide_server.cpp)
 
@@ -986,4 +1094,6 @@ if(OCTULIP_EXT_FLIGHT_TELEMETRY)
     message(STATUS "extensions/flight_telemetry not present (public octulip-core); skipping.")
   endif()
 endif()
+
+endif() # NOT OCTULIP_HEADER_ONLY OR OCTULIP_BUILD_SHARED
 

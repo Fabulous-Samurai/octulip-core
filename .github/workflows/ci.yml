@@ -310,3 +310,111 @@ jobs:
             exit 1
           fi
           echo "=== LEAN 4 CORE PROOFS VERIFIED (0 sorry / 0 axiom / 0 admit) ==="
+
+  fetchcontent-header-only:
+    name: Zero-Dep FetchContent & Header-Only Install Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install minimal compiler toolchain only (zero hwy/SQLite3/DuckDB/GTest)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang
+
+      - name: Header-only configure, install & layout check
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B /tmp/octulip-ho-build -G Ninja \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOCTULIP_HEADER_ONLY=ON
+          cmake --build /tmp/octulip-ho-build -j 4
+          cmake --install /tmp/octulip-ho-build --prefix /tmp/octulip-ho-prefix
+          test -f /tmp/octulip-ho-prefix/lib/cmake/Octulip/OctulipConfig.cmake
+          test -f /tmp/octulip-ho-prefix/include/octulip/core/work_stealing_runtime.h
+          test ! -d /tmp/octulip-ho-prefix/include/octulip/ai
+          test ! -d /tmp/octulip-ho-prefix/include/octulip/colony
+          test ! -f /tmp/octulip-ho-prefix/include/octulip/c_api/octulip_ai.h
+          test ! -f /tmp/octulip-ho-prefix/include/octulip/security/license_manager.hpp
+
+      - name: Downstream find_package(Octulip) consumer smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/octulip-findpkg-consumer
+          cat << 'EOF' > /tmp/octulip-findpkg-consumer/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.31)
+          project(octulip_findpkg_smoke LANGUAGES CXX)
+          find_package(Octulip CONFIG REQUIRED)
+          add_executable(findpkg_smoke main.cpp)
+          target_link_libraries(findpkg_smoke PRIVATE Octulip::octulip_core)
+          EOF
+          cat << 'EOF' > /tmp/octulip-findpkg-consumer/main.cpp
+          #include "backend/memory_os.hpp"
+          #include "supervisor/memory_supervisor.hpp"
+          #include "include/petal_slab_view.hpp"
+          #include "core/work_stealing_runtime.h"
+          #include "include/ipc/shm_seqlock_channel.hpp"
+          int main() {
+              octulip::supervisor::OctahedralMemorySupervisor sup;
+              if (!sup.initialize(2)) return 1;
+              auto* slot = sup.grant_feed_slot(0);
+              if (!slot) return 2;
+              octulip::core::PetalSlabView<float> slab(*slot);
+              if (!slab.try_push(1.5f)) return 3;
+              (void)sup.commit_feed(0, slot, slot->header.payload_bytes);
+              return 0;
+          }
+          EOF
+          cmake -S /tmp/octulip-findpkg-consumer -B /tmp/octulip-findpkg-consumer/build -G Ninja \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_PREFIX_PATH=/tmp/octulip-ho-prefix
+          cmake --build /tmp/octulip-findpkg-consumer/build -j 4
+          /tmp/octulip-findpkg-consumer/build/findpkg_smoke
+
+      - name: Downstream FetchContent consumer smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f tests/consumer_fetchcontent_smoke/CMakeLists.txt ]; then
+            cmake -S tests/consumer_fetchcontent_smoke -B /tmp/octulip-fc-build -G Ninja \
+              -DCMAKE_CXX_COMPILER=clang++ \
+              -DFETCHCONTENT_SOURCE_DIR_OCTULIP_CORE="${{ github.workspace }}"
+            cmake --build /tmp/octulip-fc-build -j 4
+            /tmp/octulip-fc-build/octulip_consumer_smoke
+            ctest --test-dir /tmp/octulip-fc-build --output-on-failure
+          else
+            mkdir -p /tmp/octulip-fc-consumer
+            cat << 'EOF' > /tmp/octulip-fc-consumer/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.31)
+          project(octulip_fc_smoke LANGUAGES CXX)
+          include(FetchContent)
+          FetchContent_Declare(octulip_core
+            SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/ws")
+          FetchContent_MakeAvailable(octulip_core)
+          add_executable(fc_smoke main.cpp)
+          target_link_libraries(fc_smoke PRIVATE Octulip::octulip_core)
+          EOF
+            ln -s "${{ github.workspace }}" /tmp/octulip-fc-consumer/ws
+            cat << 'EOF' > /tmp/octulip-fc-consumer/main.cpp
+          #include "core/work_stealing_runtime.h"
+          #include "supervisor/memory_supervisor.hpp"
+          int main() {
+              octulip::core::WorkStealingRuntime rt(1, false, 64);
+              rt.start();
+              rt.wait_idle(0);
+              rt.stop();
+              return 0;
+          }
+          EOF
+            cmake -S /tmp/octulip-fc-consumer -B /tmp/octulip-fc-consumer/build -G Ninja \
+              -DCMAKE_CXX_COMPILER=clang++
+            cmake --build /tmp/octulip-fc-consumer/build -j 4
+            /tmp/octulip-fc-consumer/build/fc_smoke
+          fi

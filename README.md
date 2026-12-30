@@ -55,9 +55,9 @@ Octulip is **not** a general-purpose `malloc` replacement. It does not compete o
 
 ---
 
-## Measured Performance (v2.0.x – v2.4.0)
+## Measured Performance (v2.0.x – v2.4.1)
 
-**Platform & Methodology:** Intel Core Ultra 7 255U (Arrow Lake-U hybrid: P-cores + E-cores + LPE-cores, TSC = 3.264 GHz), Windows 11 bare-metal, Clang 23.1.5 (`-std=c++26 -O3 -march=native`). Timing: serialized `RDTSCP + LFENCE` (cycle-based, `DoNotOptimize` barriers); hardware microarchitectural counters collected via **Intel VTune Profiler 2026.2 (`uarch-exploration`)**.
+**Platform & Methodology:** Intel Core Ultra 7 255U (Arrow Lake-U hybrid: P-cores + E-cores + LPE-cores, TSC = 3.264 GHz), Windows 11 bare-metal, Clang 23.1.5 (`-std=c++26 -O3 -march=native`). Timing: serialized `RDTSCP + LFENCE` (cycle-based, `DoNotOptimize` barriers); hardware microarchitectural counters collected via **Intel VTune Profiler 2026.2 (`uarch-exploration`)**. Historical `v2.0.x–v2.4.0` sector baselines are preserved alongside `v2.4.1` verification and open-core packaging.
 
 ### 1. Industry Micro-Benchmark Comparison (1M Iterations, Cross-Core)
 
@@ -160,10 +160,10 @@ Evaluated with an archived local Tracy harness (`octulip_tracy_e2e_demo.cpp`, no
 
 ```powershell
 # Historical CLI invocation used with the archived local octulip_tracy_e2e_demo.cpp harness
-cmake -S . -B build-tracy -DCMAKE_BUILD_TYPE=Release -DOCTULIP_ENABLE_TRACY=ON -DFETCHCONTENT_SOURCE_DIR_TRACY="C:/octulip/tools/tracy-src/tracy-0.11.1"
+cmake -S . -B build-tracy -DCMAKE_BUILD_TYPE=Release -DOCTULIP_ENABLE_TRACY=ON -DFETCHCONTENT_SOURCE_DIR_TRACY="./tools/tracy-src/tracy-0.11.1"
 cmake --build build-tracy --target octulip_tracy_e2e_demo -j2
 .\build-tracy\octulip_tracy_e2e_demo.exe --frames=2000 --warmup-frames=200 --delay-ms=0 --spin-us=50
-.\tools\tracy\tracy-csvexport.exe C:\octulip\tools\trace.tracy > C:\octulip\traces\octulip_zones_maxperf.csv
+.\tools\tracy\tracy-csvexport.exe .\tools\trace.tracy > .\traces\octulip_zones_maxperf.csv
 ```
 
 </details>
@@ -230,10 +230,16 @@ Continuous validation runs on GitHub Actions (`.github/workflows/ci.yml` on ever
 | `Linux ARM64 (FlightTelemetry OFF/ON)` | `ubuntu-24.04-arm` (Clang, Release) | Full `ctest -LE wcet` matrix on native `aarch64` | ✅ PASS (`ci.yml`) |
 | `TLA+ / TLC2 Model Checking` | `ubuntu-latest` (OpenJDK + `tla2tools.jar`) | All 6 positive models (`exit 0`) + `ChaseLevBuggy` negative control (`exit 12`) | ✅ Automated (`ci.yml`) |
 | `Lean 4 Machine-Checked Core Proofs` | `ubuntu-latest` (Lean `v4.37.1`, `lake build`) | 9 pure-stdlib modules, 38 theorems, `0 sorry`/`axiom` (`23/23` jobs) | ✅ PASS (`ci.yml`) |
-| `install-smoke` | `ubuntu-latest` (CMake `install` + `find_package`) | Verifies installed headers compile cleanly with `license_manager.hpp` excluded | ✅ PASS (`ci.yml`) |
-| `SonarCloud` | `ubuntu-latest` (Clang + LLVM cov) | Branch coverage (`llvm-cov`) + static analysis | ✅ PASS (`ci.yml`) |
+| `GenMC (RC11 v0.20.0)` | `ubuntu-24.04` (`genmc -rc11`) | `Seqlock<56B>`, `SpscRing`, `ChaseLevDeque` (caught `pop()` `P0982R1`, `10` exec / `0.15 s`) | ✅ PASS (`genmc.yml`) |
+| `fetchcontent-header-only` / `install-smoke` | `ubuntu-latest` (`OCTULIP_HEADER_ONLY=ON`) | Zero-dep `Octulip::octulip_core` `FetchContent` + `find_package(Octulip)` (`license_manager.hpp` excluded) | ✅ PASS (`ci.yml`) |
+| `SonarCloud` | `ubuntu-latest` (Clang + per-binary `llvm-cov`) | **`Quality Gate: OK`**, **`95.5%` line coverage** (`.github/scripts/merge_llvm_cov.py`, commit `be174e0`) | ✅ PASS (`ci.yml`) |
 | **ARM64 Soak (`Release-O3`, `30s/stage`)** | `ubuntu-24.04-arm` (ARM **Neoverse-N2**, 2 vCPU) | `soak_arm64_weak_memory` ([run `52257540737`](https://github.com/Fabulous-Samurai/octulip/actions/runs/52257540737), commit `a18c465f`) | ✅ **4/4 PASS** |
 | **ARM64 Soak (`TSan`, `15s/stage`)** | `ubuntu-24.04-arm` (ARM **Neoverse-N2**, 2 vCPU) | `soak_arm64_weak_memory` ([run `52257540737`](https://github.com/Fabulous-Samurai/octulip/actions/runs/52257540737), commit `a18c465f`) | ✅ **4/4 PASS** (0 races) |
+
+**GenMC RC11 Weak-Memory Catch & Fix (`ChaseLevDeque::pop()`, `P0982R1`):**
+
+> [!TIP]
+> **Real bug caught & fixed by `genmc -rc11` (`v0.20.0`, CI run `52590194649`, 10 executions, `0.15 s`):** `ChaseLevDeque::push()` published elements with `bottom_.store(b + 1, memory_order_release)`, while `ChaseLevDeque::pop()` decremented `bottom_` with `memory_order_relaxed`. Under C++20/RC11 (`P0982R1`, Lahav et al. PLDI 2017), a same-thread `relaxed` store breaks the release sequence, allowing a concurrent `steal()` `bottom_.load(acquire)` to fail to synchronize-with `push()`, read `0` from `buffer_[0]`, and win `CAS(top_)`. Upgrading `pop()`'s store in `core/chase_lev_deque.h` (and `verify/genmc_chase_lev.cpp`) to `std::memory_order_release` eliminated the counterexample across all RC11 executions.
 
 **ARM64 Weak-Memory Soak Breakdown (Run `52257540737`, post-fix `a18c465f`):**
 
@@ -294,6 +300,25 @@ Pure Lean 4 stdlib proofs (zero external dependencies, zero `sorry` / `axiom` / 
 4. `RecurrentStateLivenessAndResetDeterminism`: Exact `reset_state()` reproducibility across recurrent state transitions.
 
 ---
+
+## Quick Start — Zero-Dependency Open-Core (`FetchContent` / `vcpkg`)
+
+The open-core kernel (`Octulip::octulip_core`) separates experimental modules (`ai/`, `colony/`, `gpu/`) and private extensions (`extensions/`) cleanly so downstream C++26 projects require **zero** external dependencies (`DuckDB`, `SQLite3`, `Highway`, and `GTest` are not needed when `OCTULIP_HEADER_ONLY=ON` or consumed via `FetchContent` / `vcpkg`):
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+  octulip_core
+  GIT_REPOSITORY https://github.com/Fabulous-Samurai/octulip-core.git
+  GIT_TAG        v2.4.1 # (v2.4.2-ready port in packaging/vcpkg/ports/octulip-core/)
+  GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(octulip_core)
+
+target_link_libraries(my_app PRIVATE Octulip::octulip_core)
+```
+
+A standalone `vcpkg` port overlay is included at [`packaging/vcpkg/ports/octulip-core/`](packaging/vcpkg/ports/octulip-core/) (`AGPL-3.0-only`), and an isolated consumer test lives at [`tests/consumer_fetchcontent_smoke/`](tests/consumer_fetchcontent_smoke/).
 
 ## Quick Start (C++ — `CoreRuntimeEngine` + C-API)
 
@@ -359,7 +384,22 @@ cmake --build build --target octulip_hub
 
 ---
 
-## Reproducibility (Build, Benchmarks & Formal Proofs)
+## Reproducibility (Single-Command Artifact Evaluation, Build & Formal Proofs)
+
+### Single-Command Artifact Evaluation (`Lean 4` + `TLC2` + `GenMC RC11` + `MuJoCo 4.1.0`)
+
+```powershell
+# Windows 11 full 4-stage sequential evaluation (WSL2 Lean 4 -> JDK TLC2 -> WSL2 GenMC -> MuJoCo headless; 0 skips):
+powershell -ExecutionPolicy Bypass -File .\verify\artifact_eval.ps1
+```
+
+```bash
+# Linux / WSL2 bash entrypoint (pass --strict to require local Java/TLC2 & MuJoCo headless binary):
+bash ./verify/artifact_eval.sh
+bash ./verify/artifact_eval.sh --strict
+```
+
+### Manual Build, Benchmarks & Formal Proofs
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release

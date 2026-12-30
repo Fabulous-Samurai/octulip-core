@@ -33,6 +33,7 @@ TEST(V140ConsolidationTest, FullSystemIntegration) {
     octulip_bloom_destroy(bloom);
 
     // 4. GPU Dispatch Entegrasyonu
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL) && OCTULIP_ENABLE_EXPERIMENTAL
     OctulipGpuHandle gpu = octulip_gpu_create();
     ASSERT_NE(gpu, nullptr);
     std::vector<float> x(10, 0), y(10, 0), z(10, 0);
@@ -40,6 +41,10 @@ TEST(V140ConsolidationTest, FullSystemIntegration) {
     EXPECT_EQ(octulip_gpu_get_block_count(gpu), 2); // 10 eleman = 8+2 (2 blok)
     octulip_gpu_dispatch(gpu);
     octulip_gpu_destroy(gpu);
+#else
+    EXPECT_EQ(octulip_gpu_create(), nullptr);
+    EXPECT_EQ(octulip_gpu_get_block_count(nullptr), 0u);
+#endif
 
     // 5. ECS + Work-Stealing Entegrasyonu
     OctulipEcsHandle ecs = octulip_ecs_create_registry(eng);

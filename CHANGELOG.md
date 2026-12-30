@@ -22,6 +22,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.4.2] - 2026-12-30
+
+### Added
+- **Open-Core Kernel Separation & Consumer Packaging:**
+  - Separated experimental `ai/`, `colony/`, and `gpu/` modules from `octulip-core` behind the `OCTULIP_ENABLE_EXPERIMENTAL` CMake/header seam while preserving all public interfaces in `octulip`.
+  - Added zero-dependency `OCTULIP_HEADER_ONLY` (`Octulip::octulip_core`) mode for `FetchContent` and local `vcpkg` port (`packaging/vcpkg/ports/octulip-core/`), plus `tests/consumer_fetchcontent_smoke/`.
+- **Reproducible Artifact Evaluation Package (`verify/artifact_eval.sh`, `verify/artifact_eval.ps1`):**
+  - Single-command evaluation running Lean 4 (`0 sorry`), TLC2 (`6` positive + `1` negative control), GenMC RC11, and MuJoCo 4.1.0 headless benchmarks.
+- **Robotics IPC Pipeline (`extensions/ros2_ipc/`, private monorepo):**
+  - End-to-end `MuJoCo -> ShmSeqlockChannel -> LoanedPublisherSink -> PriorityCallbackQueue` pipeline, `ShmZeroCopyLoopbackSink`, optional `RclcppLoanedSink` / `Iceoryx2LoanedSink`, and comparative IPC benchmark.
+- **Ed25519 v2 Signed Licensing (`security/ed25519_v2.hpp`, `security/license_manager.hpp`, private):**
+  - Self-contained RFC 8032 Ed25519 + SHA-512 + unpadded base64url `OCTU2.<payload>.<sig>` token verification replacing legacy 20-bit checksums, with strict `OCTULIP_ENABLE_TEST_LICENSE` test-key gating and zero private seeds in repository sources.
+- **Private CI & Offline Inspection:**
+  - Added `.github/workflows/private-extensions.yml` (`extensions/flight_telemetry` read-only, `extensions/ros2_ipc`, Ed25519 v2 test/release contracts) and `tools/sonar-private.properties` for offline `sonar-scanner.bat` simulation dumps without touching public `sonar-project.properties`.
+
+### Changed
+- Synchronized version Single Source of Truth (`include/version.hpp`, `CMakeLists.txt`, `packaging/vcpkg/ports/octulip-core/vcpkg.json`) to **`2.4.2`**.
+- Aligned `paper/main.typ` and `README.md` with GenMC `v0.20.0` RC11 (`ChaseLevDeque::pop()` `P0982R1` catch) and SonarCloud `95.5%` line coverage / `Quality Gate: OK`.
+
+---
+
 ## [2.3.0] - 2026-12-20
 
 ### Added
