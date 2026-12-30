@@ -453,8 +453,8 @@ void return_slab_slot(uint8_t pool_id, octulip::core::BankPayload* bank) noexcep
     bank->clear();
     SlabPool& pool = slab_pools_[pool_id];
     SpinGuard guard(pool.lock);
-    const size_t active = pool.active_bank_count.load(std::memory_order_relaxed);
-    if (active == 0) {
+    if (const size_t active = pool.active_bank_count.load(std::memory_order_relaxed);
+        active == 0) {
         return;
     }
     pool.free_banks.push_back(bank);
