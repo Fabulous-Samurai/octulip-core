@@ -268,7 +268,7 @@ public:
         return true;
     }
 
-    bool wait_idle(uint64_t timeout_ns = 0) noexcept {
+    bool wait_idle(uint64_t timeout_ns = 0) const noexcept {
         const auto deadline = compute_idle_deadline(timeout_ns);
         for (;;) {
             if (all_queues_empty() && confirm_quiescence()) {

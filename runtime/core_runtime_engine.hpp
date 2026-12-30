@@ -242,10 +242,11 @@ class CoreRuntimeEngine {
         if (pool_id >= core::POOL_COUNT) return false;
         std::scoped_lock lock(state_mutex_);
         if (!anomaly_detected) return false;
-        const auto bit = static_cast<uint8_t>(1u << pool_id);
-        const uint8_t prev =
-            std::atomic_ref<uint8_t>(quarantined_mask_).fetch_or(bit, std::memory_order_acq_rel);
-        if ((prev & bit) == 0u) {
+        const auto bit_u8 = static_cast<uint8_t>(1u << pool_id);
+        const auto bit = static_cast<std::byte>(bit_u8);
+        if (const auto prev = static_cast<std::byte>(
+                std::atomic_ref<uint8_t>(quarantined_mask_).fetch_or(bit_u8, std::memory_order_acq_rel));
+            (prev & bit) == std::byte{0}) {
             ++sentinel_isolations_;
             return true;
         }
@@ -255,11 +256,12 @@ class CoreRuntimeEngine {
     bool heal_pool(uint8_t pool_id) noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
         std::scoped_lock lock(state_mutex_);
-        const auto bit = static_cast<uint8_t>(1u << pool_id);
-        const uint8_t prev = std::atomic_ref<uint8_t>(quarantined_mask_)
-                                 .fetch_and(static_cast<uint8_t>(~bit),
-                                            std::memory_order_acq_rel);
-        return (prev & bit) != 0u;
+        const auto bit_u8 = static_cast<uint8_t>(1u << pool_id);
+        const auto bit = static_cast<std::byte>(bit_u8);
+        const auto prev = static_cast<std::byte>(
+            std::atomic_ref<uint8_t>(quarantined_mask_)
+                .fetch_and(static_cast<uint8_t>(~bit_u8), std::memory_order_acq_rel));
+        return (prev & bit) != std::byte{0};
     }
 #endif
 
@@ -294,8 +296,8 @@ class CoreRuntimeEngine {
 
         const bool preferred_quarantined = is_pool_quarantined(preferred_pool);
         const size_t pref_cap = supervisor_.slab_capacity(preferred_pool);
-        const size_t pref_act = supervisor_.slab_active_count(preferred_pool);
-        if (!preferred_quarantined && pref_cap > 0 && (pref_act * 4) < (pref_cap * 3)) {
+        if (const size_t pref_act = supervisor_.slab_active_count(preferred_pool);
+            !preferred_quarantined && pref_cap > 0 && (pref_act * 4) < (pref_cap * 3)) {
             return preferred_pool;
         }
 

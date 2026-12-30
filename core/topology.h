@@ -20,6 +20,7 @@
   #include "win_compat.h"   // windows.h + SDK/intrinsic uyum katmani
 #elif defined(__linux__)
   #include <cstdlib>
+  #include <format>
   #include <fstream>
   #include <map>
   #include <sched.h>
@@ -197,8 +198,7 @@ inline bool parse_sibling_list(
 }
 
 inline bool read_first_sibling_group(uint32_t cpu, uint32_t& rep, bool& has_smt) {
-    std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(cpu) +
-                    "/topology/thread_siblings_list");
+    std::ifstream f(std::format("/sys/devices/system/cpu/cpu{}/topology/thread_siblings_list", cpu));
     if (!f) return false;
     std::string line;
     if (!std::getline(f, line) || line.empty()) return false;
@@ -221,8 +221,8 @@ inline std::vector<uint32_t> collect_allowed_cpus() {
 
 inline uint64_t read_cpu_capacity(uint32_t cpu) {
     uint64_t cap = 0;
-    const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(cpu);
-    if (!read_uint_file(base + "/cpu_capacity", cap)) {
+    if (const auto base = std::format("/sys/devices/system/cpu/cpu{}", cpu);
+        !read_uint_file(base + "/cpu_capacity", cap)) {
         read_uint_file(base + "/cpufreq/cpuinfo_max_freq", cap);
     }
     return cap;
@@ -242,10 +242,9 @@ inline void classify_linux_hybrid(
         return;
     }
     t.hybrid = true;
-    std::stable_sort(cores.begin(), cores.end(),
-                     [](const LinuxCoreRep& a, const LinuxCoreRep& b) {
-                         return a.capacity < b.capacity;
-                     });
+    std::ranges::stable_sort(cores, [](const LinuxCoreRep& a, const LinuxCoreRep& b) {
+        return a.capacity < b.capacity;
+    });
     for (const auto& cr : cores) {
         if (cr.capacity < max_cap) ++t.e_core_count;
     }
@@ -277,13 +276,12 @@ inline void detect_cpu_topology_linux(CpuTopology& t) {
 
     for (uint32_t cpu : allowed) {
         uint32_t rep = cpu;
-        bool has_smt = false;
-        if (read_first_sibling_group(cpu, rep, has_smt)) {
+        if (bool has_smt = false; read_first_sibling_group(cpu, rep, has_smt)) {
             sysfs_ok = true;
             t.smt_present = t.smt_present || has_smt;
         }
-        if (phys_map.find(rep) == phys_map.end()) {
-            phys_map.emplace(rep, LinuxCoreRep{cpu, read_cpu_capacity(cpu)});
+        if (!phys_map.contains(rep)) {
+            phys_map.try_emplace(rep, LinuxCoreRep{cpu, read_cpu_capacity(cpu)});
         }
     }
 
