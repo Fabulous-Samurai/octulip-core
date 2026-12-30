@@ -1,0 +1,40 @@
+{
+  "title": "Octulip Core v2.4.2: Deterministic C++26 Memory Supervisor, Lock-Free Runtime, and Formally Verified Concurrency Artifact",
+  "upload_type": "software",
+  "version": "2.4.2",
+  "publication_date": "2026-12-30",
+  "license": "Apache-2.0",
+  "access_right": "open",
+  "creators": [
+    {
+      "name": "Sevil, Efe",
+      "affiliation": "Department of Computer Engineering, Eskişehir Osmangazi University"
+    },
+    {
+      "name": "Adar, Nihat",
+      "affiliation": "Department of Computer Engineering, Eskişehir Osmangazi University"
+    }
+  ],
+  "description": "Reproducible academic artifact for Octulip Core v2.4.2, comprising the zero-dependency C++26 open-core kernel (Octahedral Tulip Memory Architecture, tiered Hot/Cold/Frozen arenas, Vyukov MPMC, Chase-Lev work-stealing deque, Seqlock, ReorderBuffer, cross-process SHM IPC, and HardenedCodec), machine-checked Lean 4 core proofs, TLA+/TLC2 safety and liveness specifications (including ChaseLevBuggy negative control), GenMC RC11 stateless model checking harnesses, and single-command evaluation scripts.",
+  "keywords": [
+    "C++26",
+    "lock-free concurrency",
+    "deterministic memory management",
+    "formal verification",
+    "Lean 4",
+    "TLA+",
+    "TLC2",
+    "GenMC",
+    "RC11",
+    "real-time robotics"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/Fabulous-Samurai/octulip-core/tree/v2.4.2",
+      "relation": "isSupplementTo",
+      "scheme": "url",
+      "resource_type": "software"
+    }
+  ],
+  "notes": "Verify archive integrity via sha256sum -c octulip-v2.4.2-artifact.tar.gz.sha256 and internal file checksums via sha256sum -c SHA256SUMS.txt. See ARTIFACT_README.md for single-command evaluation (./verify/artifact_eval.sh and .\\verify\\artifact_eval.ps1)."
+}

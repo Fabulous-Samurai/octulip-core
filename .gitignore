@@ -3,6 +3,7 @@ build/
 build-*/
 build_*/
 release-pkg/
+dist/
 Testing/
 *.exe
 *.dll

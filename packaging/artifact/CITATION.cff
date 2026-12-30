@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+title: "Octulip Core"
+message: "If you use Octulip Core or its formal verification artifact in academic work, please cite this software using the metadata below."
+type: software
+version: "2.4.2"
+date-released: "2026-12-30"
+license: Apache-2.0
+repository-code: "https://github.com/Fabulous-Samurai/octulip-core"
+url: "https://github.com/Fabulous-Samurai/octulip-core"
+abstract: >-
+  Octulip Core is a C++26 deterministic memory supervisor, lock-free task and IPC
+  runtime, and zero-stall telemetry kernel built around the Octahedral Tulip Memory
+  Architecture (TMA). The artifact includes the open-core C++26 implementation,
+  machine-checked Lean 4 core proofs, TLA+/TLC2 safety and liveness specifications,
+  GenMC RC11 weak-memory models, and single-command reproducibility scripts.
+authors:
+  - family-names: "Sevil"
+    given-names: "Efe"
+    affiliation: "Department of Computer Engineering, Eskişehir Osmangazi University"
+  - family-names: "Adar"
+    given-names: "Nihat"
+    affiliation: "Department of Computer Engineering, Eskişehir Osmangazi University"
+keywords:
+  - deterministic-systems
+  - lock-free-concurrency
+  - cpp26
+  - memory-management
+  - formal-verification
+  - lean4
+  - tla-plus
+  - genmc
+  - shared-memory-ipc
+  - real-time-robotics
