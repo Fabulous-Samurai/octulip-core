@@ -8,6 +8,10 @@ called_from_lib:libduckdb.so
 # std::__cxx11::basic_string inside libstdc++.so.6 without frame pointers (-fomit-frame-pointer
 # causes the FP unwinder to skip libduckdb.so frames, so called_from_lib:libduckdb.so misses them).
 mutex:ctl_mtx
+# called_from_lib:libduckdb.so disables TSan mutex tracking inside libduckdb.so, so when
+# DuckDB calls std::condition_variable::wait inside libstdc++.so.6 (not ignored),
+# pthread_cond_wait observes an unrecorded mutex ("unlock of an unlocked mutex").
+mutex:std::condition_variable::
 race:std::string::_M_mutate
 race:std::string::_Rep::_S_create
 race:std::__cxx11::basic_string
