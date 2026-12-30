@@ -82,10 +82,12 @@ void record_item(uint64_t v) noexcept {
 }
 
 void* owner_thread(void*) {
-    assert(dq.push(kItem1));
-    assert(dq.push(kItem2));
     uint64_t v = 0;
+    // Empty-pop-then-push recovery: bottom transitions 0 -> -1 -> 0 before push.
+    assert(!dq.pop(v));
+    assert(dq.push(kItem1));
     if (dq.pop(v)) record_item(v);
+    assert(dq.push(kItem2));
     if (dq.pop(v)) record_item(v);
     return nullptr;
 }
@@ -98,18 +100,20 @@ void* thief_thread(void*) {
 }
 
 int main() {
-    pthread_t owner, thief;
+    pthread_t owner, thief1, thief2;
     assert(pthread_create(&owner, nullptr, owner_thread, nullptr) == 0);
-    assert(pthread_create(&thief, nullptr, thief_thread, nullptr) == 0);
+    assert(pthread_create(&thief1, nullptr, thief_thread, nullptr) == 0);
+    assert(pthread_create(&thief2, nullptr, thief_thread, nullptr) == 0);
     assert(pthread_join(owner, nullptr) == 0);
-    assert(pthread_join(thief, nullptr) == 0);
+    assert(pthread_join(thief1, nullptr) == 0);
+    assert(pthread_join(thief2, nullptr) == 0);
 
     // UniqueHandover: each pushed item must be handed over at most once,
-    // and together owner + thief must consume both (zero loss, zero dup).
+    // and together owner + thieves must consume both (zero loss, zero dup).
     const int c1 = seen1.load(std::memory_order_relaxed);
     const int c2 = seen2.load(std::memory_order_relaxed);
     assert(c1 <= 1 && c2 <= 1);
-    // Drain any item thief observed as empty before owner's second push.
+    // Drain any item thieves observed as empty before owner's push.
     uint64_t rem = 0;
     while (dq.pop(rem)) record_item(rem);
     assert(seen1.load(std::memory_order_relaxed) == 1);

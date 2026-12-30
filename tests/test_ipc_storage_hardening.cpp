@@ -3,6 +3,7 @@
 #include "include/ipc/shm_arena.hpp"
 #include "include/ipc/shm_seqlock_channel.hpp"
 #include "include/ipc/shm_spsc_channel.hpp"
+#include "protocol/reorder_buffer.hpp"
 #include "storage/duckdb_telemetry_bridge.hpp"
 #include "storage/hybrid_engine.hpp"
 
@@ -453,4 +454,158 @@ TEST(IpcStorageHardening, HybridEngineIngestQueriesAndContention) {
     }
     for (auto& th : threads) th.join();
     EXPECT_GT(engine.get_writes(), 2u);
+}
+
+TEST(IpcStorageHardening, ReorderBufferUint32MaxLinearBoundAndStaleRace) {
+    using octulip::protocol::ReorderBuffer;
+    using octulip::security::SecureCacheCell;
+
+    auto make_cell = [](uint32_t seq) {
+        SecureCacheCell cell{};
+        cell.header.sequence_id = seq;
+        return cell;
+    };
+
+    // 1. Default start at expected == 1 rejects seq == 0 and seq == UINT32_MAX.
+    {
+        ReorderBuffer<16> rb;
+        EXPECT_EQ(rb.get_expected_seq(), 1u);
+        EXPECT_FALSE(rb.receive_packet(make_cell(0u)));
+        EXPECT_FALSE(rb.receive_packet(make_cell(std::numeric_limits<uint32_t>::max())));
+    }
+
+    // 2. Near UINT32_MAX: expected + WINDOW_SIZE must NOT overflow uint32_t,
+    //    and expected_seq_ must stop at UINT32_MAX without wrapping to 0.
+    {
+        constexpr uint32_t kMaxSeq{std::numeric_limits<uint32_t>::max()};
+        ReorderBuffer<16> rb(kMaxSeq - 4u);
+        EXPECT_EQ(rb.get_expected_seq(), kMaxSeq - 4u);
+
+        // Stale and terminal boundary rejections
+        EXPECT_FALSE(rb.receive_packet(make_cell(0u)));
+        EXPECT_FALSE(rb.receive_packet(make_cell(kMaxSeq - 5u)));
+        EXPECT_FALSE(rb.receive_packet(make_cell(kMaxSeq)));
+
+        // Out-of-order near overflow boundary [UINT32_MAX - 4 .. UINT32_MAX - 1]
+        EXPECT_TRUE(rb.receive_packet(make_cell(kMaxSeq - 1u)));
+        EXPECT_TRUE(rb.receive_packet(make_cell(kMaxSeq - 2u)));
+        EXPECT_TRUE(rb.receive_packet(make_cell(kMaxSeq - 3u)));
+        EXPECT_TRUE(rb.receive_packet(make_cell(kMaxSeq - 4u)));
+
+        for (uint32_t s{kMaxSeq - 4u}; s <= kMaxSeq - 1u; ++s) {
+            const auto committed{rb.commit_next()};
+            ASSERT_TRUE(committed.has_value());
+            EXPECT_EQ(committed->header.sequence_id, s);
+        }
+
+        // Terminal state: expected_seq_ == UINT32_MAX (never wrapped to 0)
+        EXPECT_EQ(rb.get_expected_seq(), kMaxSeq);
+        EXPECT_FALSE(rb.commit_next().has_value());
+        EXPECT_FALSE(rb.receive_packet(make_cell(kMaxSeq)));
+        EXPECT_FALSE(rb.receive_packet(make_cell(0u)));
+        EXPECT_FALSE(rb.receive_packet(make_cell(1u)));
+        EXPECT_EQ(rb.get_expected_seq(), kMaxSeq);
+    }
+
+    // 3. Concurrent stale-slot stress (1 valid producer + 2 stale attackers + 1 consumer)
+    {
+        constexpr uint32_t kTotal{512u};
+        ReorderBuffer<16> rb;
+        std::atomic<uint32_t> frontier{0u};
+        std::atomic<bool> done{false};
+
+        std::thread producer([&]() {
+            for (uint32_t s{1u}; s <= kTotal; ++s) {
+                while (!rb.receive_packet(make_cell(s))) {
+                    std::this_thread::yield();
+                }
+                frontier.store(s, std::memory_order_release);
+            }
+        });
+
+        std::array<std::thread, 2> stale_attackers;
+        for (size_t i{0}; i < stale_attackers.size(); ++i) {
+            stale_attackers[i] = std::thread([&, i]() {
+                uint32_t spin{0};
+                while (!done.load(std::memory_order_acquire)) {
+                    const uint32_t f{frontier.load(std::memory_order_acquire)};
+                    const uint32_t stale_seq = (spin % 3u == 0u)
+                        ? 0u
+                        : ((spin % 3u == 1u)
+                            ? std::numeric_limits<uint32_t>::max()
+                            : ((f > static_cast<uint32_t>(i)) ? (f - static_cast<uint32_t>(i)) : 0u));
+                    (void)rb.receive_packet(make_cell(stale_seq));
+                    ++spin;
+                }
+            });
+        }
+
+        uint32_t expected{1u};
+        while (expected <= kTotal) {
+            if (const auto pkt = rb.commit_next()) {
+                EXPECT_EQ(pkt->header.sequence_id, expected);
+                ++expected;
+            } else {
+                std::this_thread::yield();
+            }
+        }
+        done.store(true, std::memory_order_release);
+        producer.join();
+        for (auto& t : stale_attackers) {
+            t.join();
+        }
+        EXPECT_EQ(rb.get_expected_seq(), kTotal + 1u);
+    }
+}
+
+TEST(IpcStorageHardening, ShmSeqlockLayoutHashReadOnlyAndHeartbeatBounds) {
+    struct alignas(8) AltPayload64 {
+        uint64_t words[8]{};
+    };
+    struct alignas(64) AlignedPayload56 {
+        uint64_t words[7]{};
+    };
+    static_assert(sizeof(AltPayload64) == 64);
+    static_assert(sizeof(AlignedPayload56) == 64);
+    static_assert(sizeof(TestPayload56) == 56);
+
+    using Ch56 = octulip::ipc::ShmSeqlockChannel<TestPayload56>;
+    using Ch64 = octulip::ipc::ShmSeqlockChannel<AltPayload64>;
+    using ChAligned = octulip::ipc::ShmSeqlockChannel<AlignedPayload56>;
+
+    EXPECT_NE(Ch56::kLayoutHash, Ch64::kLayoutHash);
+    EXPECT_NE(Ch56::kLayoutHash, ChAligned::kLayoutHash);
+    EXPECT_NE(Ch64::kLayoutHash, ChAligned::kLayoutHash);
+
+    const auto name{unique_shm_name("oct_seq_bounds")};
+    Ch56 pub;
+    ASSERT_TRUE(pub.create(name));
+
+    // Layout-hash mismatch must reject AttachReadOnly even if subscriber type differs.
+    Ch64 wrong_size_sub;
+    EXPECT_FALSE(wrong_size_sub.attach_readonly(name));
+    ChAligned wrong_align_sub;
+    EXPECT_FALSE(wrong_align_sub.attach_readonly(name));
+
+    Ch56 sub;
+    ASSERT_TRUE(sub.attach_readonly(name));
+    EXPECT_TRUE(sub.arena().is_readonly());
+    EXPECT_EQ(sub.arena().payload_data(), nullptr);
+    EXPECT_NE(sub.arena().payload_data_const(), nullptr);
+
+    // Heartbeat == 0 is always dead, even at now_ns == 0.
+    EXPECT_FALSE(sub.arena().is_owner_alive(0ULL, 500ULL));
+    EXPECT_FALSE(sub.arena().is_owner_alive(1000ULL, 500ULL));
+
+    // Read-only subscriber cannot forge owner heartbeat or ready flag.
+    sub.arena().touch_heartbeat(9999ULL);
+    EXPECT_FALSE(sub.arena().is_owner_alive(9999ULL, 500ULL));
+
+    pub.arena().touch_heartbeat(1000ULL);
+    EXPECT_TRUE(sub.arena().is_owner_alive(999ULL, 500ULL));   // slight clock skew
+    EXPECT_TRUE(sub.arena().is_owner_alive(1000ULL, 500ULL));  // now == hb
+    EXPECT_TRUE(sub.arena().is_owner_alive(1500ULL, 500ULL));  // exact boundary (now - hb == max_stale)
+    EXPECT_FALSE(sub.arena().is_owner_alive(1501ULL, 500ULL)); // 1 ns past boundary
+    EXPECT_TRUE(sub.arena().is_owner_alive(1000ULL, 0ULL));    // zero-tolerance exact match
+    EXPECT_FALSE(sub.arena().is_owner_alive(1001ULL, 0ULL));   // zero-tolerance 1 ns past
 }

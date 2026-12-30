@@ -21,9 +21,12 @@ class OctahedralMemorySupervisor {
         alignas(64) std::array<std::atomic<uint32_t>, 3> states{{0, 0, 0}};
     };
 
+    static constexpr uint32_t kStateBridgeLeased = 7;
+
     std::array<Tulip, octulip::core::POOL_COUNT> tulips_{};
     std::unique_ptr<octulip::core::BankPayload[]> heap_petal_backing_;
     std::array<std::atomic<uint32_t>, octulip::core::POOL_COUNT> bridge_lease_count_{};
+    std::array<std::array<std::atomic<uint32_t>, 3>, octulip::core::POOL_COUNT> petal_leases_{};
 
 struct SpinGuard {
     std::atomic_flag& flag;
@@ -105,6 +108,11 @@ OctahedralMemorySupervisor() = default;
     for (auto& leases : bridge_lease_count_) {
         leases.store(0, std::memory_order_release);
     }
+    for (auto& pool_leases : petal_leases_) {
+        for (auto& petal_lease : pool_leases) {
+            petal_lease.store(0, std::memory_order_release);
+        }
+    }
     if (initial_banks_per_pool > octulip::core::MAX_BANK_COUNT) return false;
 
     const size_t total_petals = octulip::core::POOL_COUNT * 3;
@@ -146,6 +154,11 @@ OctahedralMemorySupervisor() = default;
     reset_slab_pools_state();
     for (auto& leases : bridge_lease_count_) {
         leases.store(0, std::memory_order_release);
+    }
+    for (auto& pool_leases : petal_leases_) {
+        for (auto& petal_lease : pool_leases) {
+            petal_lease.store(0, std::memory_order_release);
+        }
     }
     if (!arena_base || initial_banks_per_pool > octulip::core::MAX_BANK_COUNT) return false;
 
@@ -211,6 +224,11 @@ void reset() noexcept {
     }
     for (auto& leases : bridge_lease_count_) {
         leases.store(0, std::memory_order_release);
+    }
+    for (auto& pool_leases : petal_leases_) {
+        for (auto& petal_lease : pool_leases) {
+            petal_lease.store(0, std::memory_order_release);
+        }
     }
 }
 
@@ -435,11 +453,12 @@ void return_slab_slot(uint8_t pool_id, octulip::core::BankPayload* bank) noexcep
     bank->clear();
     SlabPool& pool = slab_pools_[pool_id];
     SpinGuard guard(pool.lock);
-    pool.free_banks.push_back(bank);
     const size_t active = pool.active_bank_count.load(std::memory_order_relaxed);
-    if (active > 0) {
-        pool.active_bank_count.store(active - 1, std::memory_order_release);
+    if (active == 0) {
+        return;
     }
+    pool.free_banks.push_back(bank);
+    pool.active_bank_count.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 [[nodiscard]] size_t slab_active_count(uint8_t pool_id) const noexcept {
@@ -457,29 +476,59 @@ void return_slab_slot(uint8_t pool_id, octulip::core::BankPayload* bank) noexcep
 [[nodiscard]] octulip::core::BankPayload* bridge_harvest_acquire(uint8_t local_pool, uint8_t edge_idx) noexcept {
     (void)edge_idx; return grant_harvest_slot(local_pool);
 }
-    [[nodiscard]] octulip::core::BankPayload* bridge_harvest_acquire_locked(uint8_t local_pool, uint8_t edge_idx) noexcept {
-        (void)edge_idx;
-        if (local_pool >= octulip::core::POOL_COUNT) return nullptr;
-        auto* bank = grant_harvest_slot(local_pool);
-        if (bank != nullptr) {
-            bridge_lease_count_[local_pool].fetch_add(1, std::memory_order_acq_rel);
+[[nodiscard]] octulip::core::BankPayload* bridge_harvest_acquire_locked(uint8_t local_pool, uint8_t edge_idx) noexcept {
+    if (local_pool >= octulip::core::POOL_COUNT) return nullptr;
+    const uint32_t owner_tag = static_cast<uint32_t>(edge_idx) + 1u;
+    auto& leases = bridge_lease_count_[local_pool];
+    leases.fetch_add(1, std::memory_order_acq_rel);
+    Tulip& tulip = tulips_[local_pool];
+    for (int i = 0; i < 3; ++i) {
+        uint32_t expected = 4;
+        if (tulip.states[i].compare_exchange_strong(
+                expected, kStateBridgeLeased, std::memory_order_acq_rel)) {
+            petal_leases_[local_pool][i].store(owner_tag, std::memory_order_release);
+            return tulip.petals[i].load(std::memory_order_acquire);
         }
-        return bank;
     }
+    uint32_t cur = leases.load(std::memory_order_acquire);
+    while (cur > 0 && !leases.compare_exchange_weak(
+            cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        // Retry CAS until pre-incremented lease count is rolled back.
+    }
+    return nullptr;
+}
 void bridge_harvest_release(uint8_t local_pool, uint8_t edge_idx, uint64_t target_epoch) noexcept {
     (void)edge_idx; (void)target_epoch; release_harvest_slot(local_pool);
 }
-    void bridge_harvest_release_locked(uint8_t local_pool, uint8_t edge_idx, uint64_t target_epoch) noexcept {
-        (void)edge_idx; (void)target_epoch;
-        if (local_pool >= octulip::core::POOL_COUNT) return;
-        auto& leases = bridge_lease_count_[local_pool];
-        uint32_t cur = leases.load(std::memory_order_acquire);
-        while (cur > 0 && !leases.compare_exchange_weak(
-                cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
-            // Retry CAS until lease count is decremented or reaches zero.
+void bridge_harvest_release_locked(uint8_t local_pool, uint8_t edge_idx, uint64_t target_epoch) noexcept {
+    (void)target_epoch;
+    if (local_pool >= octulip::core::POOL_COUNT) return;
+    const uint32_t owner_tag = static_cast<uint32_t>(edge_idx) + 1u;
+    Tulip& tulip = tulips_[local_pool];
+    for (int i = 0; i < 3; ++i) {
+        if (petal_leases_[local_pool][i].load(std::memory_order_acquire) != owner_tag) {
+            continue;
         }
-        release_harvest_slot(local_pool);
+        uint32_t expected = kStateBridgeLeased;
+        if (tulip.states[i].compare_exchange_strong(
+                expected, 6, std::memory_order_acq_rel)) {
+            (void)try_swap_with_neighbor(local_pool, tulip, i);
+            if (auto* p = tulip.petals[i].load(std::memory_order_acquire)) {
+                p->clear();
+                p->header.status = octulip::core::BankState::Uninitialized;
+            }
+            petal_leases_[local_pool][i].store(0, std::memory_order_release);
+            tulip.states[i].store(0, std::memory_order_release);
+            auto& leases = bridge_lease_count_[local_pool];
+            uint32_t cur = leases.load(std::memory_order_acquire);
+            while (cur > 0 && !leases.compare_exchange_weak(
+                    cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+                // Retry CAS until lease count is decremented or reaches zero.
+            }
+            return;
+        }
     }
+}
     [[nodiscard]] uint64_t get_feed_epoch(uint8_t pool_id) const noexcept {
         if (pool_id >= octulip::core::POOL_COUNT) return 0;
         const Tulip& tulip = tulips_[pool_id];

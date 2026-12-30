@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <bit>
 
@@ -43,15 +44,24 @@ private:
 
 public:
     constexpr ReorderBuffer() noexcept = default;
+    explicit constexpr ReorderBuffer(uint32_t initial_expected_seq) noexcept
+        : expected_seq_{initial_expected_seq == 0 ? 1u : initial_expected_seq} {}
 
     // Asenkron paket alma (TLA+: ReceivePacket)
-    // Dönen değer: Paket pencere sınırları içinde başarıyla kabul edildi mi?
+    // Dönen değer: Paket [1, UINT32_MAX - 1] ve pencere sınırları içinde başarıyla kabul edildi mi?
     [[nodiscard]] bool receive_packet(const security::SecureCacheCell& cell) noexcept {
         const uint32_t seq = cell.header.sequence_id;
+        if (seq >= std::numeric_limits<uint32_t>::max()) {
+            return false;
+        }
 
-        // TLA+ Kuralı: seq >= expected && seq < expected + WindowSize
-        if (const uint32_t expected = expected_seq_.load(std::memory_order_acquire); seq < expected || seq >= expected + WINDOW_SIZE) {
-            return false; // Pencere dışı veya bayat paket
+        // TLA+ Kuralı: expected < UINT32_MAX, seq >= expected && seq < expected + WindowSize
+        if (const uint32_t expected = expected_seq_.load(std::memory_order_acquire);
+            expected >= std::numeric_limits<uint32_t>::max() ||
+            seq < expected ||
+            static_cast<uint64_t>(seq) >=
+                static_cast<uint64_t>(expected) + static_cast<uint64_t>(WINDOW_SIZE)) {
+            return false; // Pencere dışı, sınır üstü veya bayat paket
         }
 
         const size_t slot_idx = seq & MASK;
@@ -68,7 +78,10 @@ public:
 
         // CAS sonrasi pencere kaymis olabilir: bayat seq'in slotu kilitlemesini onle.
         if (const uint32_t expected_now = expected_seq_.load(std::memory_order_acquire);
-            seq < expected_now || seq >= expected_now + WINDOW_SIZE) {
+            expected_now >= std::numeric_limits<uint32_t>::max() ||
+            seq < expected_now ||
+            static_cast<uint64_t>(seq) >=
+                static_cast<uint64_t>(expected_now) + static_cast<uint64_t>(WINDOW_SIZE)) {
             target_slot.state.store(static_cast<uint8_t>(SlotState::Empty), std::memory_order_release);
             return false;
         }
@@ -85,6 +98,9 @@ public:
     // Sıradaki paket hazırsa döner, değilse std::nullopt
     [[nodiscard]] std::optional<security::SecureCacheCell> commit_next() noexcept {
         const uint32_t expected = expected_seq_.load(std::memory_order_acquire);
+        if (expected >= std::numeric_limits<uint32_t>::max()) {
+            return std::nullopt;
+        }
         const size_t slot_idx = expected & MASK;
         Slot& target_slot = buffer_[slot_idx];
 

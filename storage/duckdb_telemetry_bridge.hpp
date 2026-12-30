@@ -73,8 +73,10 @@ class SpscRing {
 
     bool push(const T& item) noexcept {
         const uint64_t tail = tail_.load(std::memory_order_relaxed);
-        const uint64_t head = head_.load(std::memory_order_acquire);
-        if (tail - head >= slots_.size()) return false;
+        if (const uint64_t head = head_.load(std::memory_order_acquire);
+            tail - head >= slots_.size()) {
+            return false;
+        }
 
         slots_[tail & mask_] = item;
         tail_.store(tail + 1, std::memory_order_release);
@@ -83,8 +85,10 @@ class SpscRing {
 
     bool pop(T& out) noexcept {
         const uint64_t head = head_.load(std::memory_order_relaxed);
-        const uint64_t tail = tail_.load(std::memory_order_acquire);
-        if (head == tail) return false;
+        if (const uint64_t tail = tail_.load(std::memory_order_acquire);
+            head == tail) {
+            return false;
+        }
 
         out = slots_[head & mask_];
         head_.store(head + 1, std::memory_order_release);
@@ -523,12 +527,12 @@ class DuckDBTelemetryBridge {
                                      static_cast<double>(s.supervisor_capacity_bytes))
                 : 0.0f;
             const auto isol = static_cast<float>(s.sentinel_isolations);
-            const double norm_sq =
-                static_cast<double>(s.p99_latency_us) * static_cast<double>(s.p99_latency_us) +
-                static_cast<double>(ram_util) * static_cast<double>(ram_util) +
-                static_cast<double>(isol) * static_cast<double>(isol) +
-                static_cast<double>(s.bandit_reward) * static_cast<double>(s.bandit_reward);
-            if (!std::isfinite(norm_sq) || norm_sq <= 0.0) {
+            if (const double norm_sq =
+                    static_cast<double>(s.p99_latency_us) * static_cast<double>(s.p99_latency_us) +
+                    static_cast<double>(ram_util) * static_cast<double>(ram_util) +
+                    static_cast<double>(isol) * static_cast<double>(isol) +
+                    static_cast<double>(s.bandit_reward) * static_cast<double>(s.bandit_reward);
+                !std::isfinite(norm_sq) || norm_sq <= 0.0) {
                 continue;
             }
             if (!values.empty()) values += ',';

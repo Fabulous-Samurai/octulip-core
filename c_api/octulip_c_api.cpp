@@ -350,7 +350,7 @@ OCTULIP_API void octulip_runtime_stop(OctulipRuntimeHandle rt) {
 // --- v1.9.0: WAIT IDLE (stop-before-drop sozlesmesinin C-API ayagi) ---
 OCTULIP_API int32_t octulip_runtime_wait_idle(OctulipRuntimeHandle rt, uint64_t timeout_ns) {
     if (!rt) [[unlikely]] return -1;
-    auto* runtime = static_cast<octulip::core::WorkStealingRuntime*>(rt);
+    const auto* runtime = static_cast<const octulip::core::WorkStealingRuntime*>(rt);
     return runtime->wait_idle(timeout_ns) ? 1 : 0;
 }
 

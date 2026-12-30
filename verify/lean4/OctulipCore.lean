@@ -7,3 +7,4 @@ import OctulipCore.ChaseLev
 import OctulipCore.Seqlock
 import OctulipCore.HardenedCodec
 import OctulipCore.ShmIpc
+import OctulipCore.LicenseV2

@@ -2,3 +2,13 @@
 # Prebuilt libduckdb.so is not compiled with -fsanitize=thread; TSan reports
 # false-positive races on operator new/delete and internal synchronization inside duckdb::*.
 race:duckdb::
+called_from_lib:libduckdb.so
+# Prebuilt libduckdb.so registers jemalloc's ctl_mtx pthread_atfork handler (unlocked in libc on fork)
+# and uses pre-C++11 COW std::string (_Rep::_S_create / _M_mutate) without frame pointers,
+# while Octulip C++26 code uses std::__cxx11::basic_string.
+mutex:ctl_mtx
+race:std::string::_M_mutate
+race:std::string::_Rep::_S_create
+# Uninstrumented vss.duckdb_extension omits unlock tracking for internal usearch/RowGroup locks.
+called_from_lib:vss.duckdb_extension
+deadlock:vss.duckdb_extension

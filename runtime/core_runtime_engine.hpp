@@ -242,10 +242,10 @@ class CoreRuntimeEngine {
         if (pool_id >= core::POOL_COUNT) return false;
         std::scoped_lock lock(state_mutex_);
         if (!anomaly_detected) return false;
-        const auto bit_u8 = static_cast<uint8_t>(1u << pool_id);
-        const auto bit = static_cast<std::byte>(bit_u8);
+        const auto bit = std::byte{1} << pool_id;
         if (const auto prev = static_cast<std::byte>(
-                std::atomic_ref<uint8_t>(quarantined_mask_).fetch_or(bit_u8, std::memory_order_acq_rel));
+                std::atomic_ref<uint8_t>(quarantined_mask_)
+                    .fetch_or(std::to_integer<uint8_t>(bit), std::memory_order_acq_rel));
             (prev & bit) == std::byte{0}) {
             ++sentinel_isolations_;
             return true;
@@ -256,20 +256,20 @@ class CoreRuntimeEngine {
     bool heal_pool(uint8_t pool_id) noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
         std::scoped_lock lock(state_mutex_);
-        const auto bit_u8 = static_cast<uint8_t>(1u << pool_id);
-        const auto bit = static_cast<std::byte>(bit_u8);
+        const auto bit = std::byte{1} << pool_id;
         const auto prev = static_cast<std::byte>(
             std::atomic_ref<uint8_t>(quarantined_mask_)
-                .fetch_and(static_cast<uint8_t>(~bit_u8), std::memory_order_acq_rel));
+                .fetch_and(std::to_integer<uint8_t>(~bit), std::memory_order_acq_rel));
         return (prev & bit) != std::byte{0};
     }
 #endif
 
     [[nodiscard]] bool is_pool_quarantined(uint8_t pool_id) const noexcept {
         if (pool_id >= core::POOL_COUNT) return false;
+        const auto bit = std::byte{1} << pool_id;
         const auto mask = static_cast<std::byte>(
             std::atomic_ref<const uint8_t>(quarantined_mask_).load(std::memory_order_acquire));
-        return (mask & static_cast<std::byte>(static_cast<uint8_t>(1u << pool_id))) != std::byte{0};
+        return (mask & bit) != std::byte{0};
     }
 
 #if OCTULIP_HAS_EXPERIMENTAL
@@ -304,7 +304,8 @@ class CoreRuntimeEngine {
         uint8_t best_pool = preferred_pool;
         double best_occ = 2.0;
         for (uint8_t e = 0; e < 3; ++e) {
-            const auto neighbor = static_cast<uint8_t>(preferred_pool ^ (1u << e));
+            const auto neighbor = std::to_integer<uint8_t>(
+                static_cast<std::byte>(preferred_pool) ^ (std::byte{1} << e));
             if (neighbor >= core::POOL_COUNT || is_pool_quarantined(neighbor)) {
                 continue;
             }

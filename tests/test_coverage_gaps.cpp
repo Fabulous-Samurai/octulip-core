@@ -339,17 +339,83 @@ TEST(CoverageGapsTest, Ed25519Rfc8032TestVectors) {
         EXPECT_FALSE(ed::verify(bad_pk, msg, sig)) << v.name;
     }
 
-    // Reject non-canonical S >= L (S == L)
+    // Reject non-canonical S >= L (S == L) vs canonical S == L - 1
     const auto pk1 = hex_to_array<ed::kPublicKeyBytes>(kVectors[0].pk_hex);
     auto sig_non_canon_s = hex_to_array<ed::kSignatureBytes>(kVectors[0].sig_hex);
     std::copy_n(ed::detail::kOrderLBytes.data(), 32u, sig_non_canon_s.data() + 32u);
+    EXPECT_FALSE(ed::detail::is_scalar_canonical_lt_l(sig_non_canon_s.data() + 32u));
     EXPECT_FALSE(ed::verify(pk1, {}, sig_non_canon_s));
 
-    // Reject non-canonical -0 encoding (x=0, sign_bit=1) in public key
+    auto s_l_minus_1 = ed::detail::kOrderLBytes;
+    s_l_minus_1[0] = static_cast<std::uint8_t>(s_l_minus_1[0] - 1u);
+    EXPECT_TRUE(ed::detail::is_scalar_canonical_lt_l(s_l_minus_1.data()));
+
+    // Direct verify() boundary check using identity key A = (0, 1):
+    // [L-1]B = -B (valid S == L-1), whereas [L]B = identity (rejected S == L).
+    std::array<std::uint8_t, ed::kPublicKeyBytes> pk_identity{};
+    pk_identity[0] = 0x01u;
+    std::array<std::uint8_t, ed::kSignatureBytes> sig_s_l_minus_1{};
+    std::array<std::uint8_t, 32> neg_basepoint{};
+    ed::detail::Point base_pt{};
+    ed::detail::pt_basepoint(base_pt);
+    ed::detail::fe_sub(base_pt[0], ed::detail::kGf0, base_pt[0]);
+    ed::detail::fe_mul(base_pt[3], base_pt[0], base_pt[1]);
+    ed::detail::pt_pack(neg_basepoint, base_pt);
+    std::copy_n(neg_basepoint.data(), 32u, sig_s_l_minus_1.data());
+    std::copy_n(s_l_minus_1.data(), 32u, sig_s_l_minus_1.data() + 32u);
+    EXPECT_TRUE(ed::verify(pk_identity, {}, sig_s_l_minus_1));
+
+    auto sig_s_eq_l = sig_s_l_minus_1;
+    std::copy_n(pk_identity.data(), 32u, sig_s_eq_l.data());
+    std::copy_n(ed::detail::kOrderLBytes.data(), 32u, sig_s_eq_l.data() + 32u);
+    EXPECT_FALSE(ed::verify(pk_identity, {}, sig_s_eq_l));
+
+    // Reject identity & small-order public keys against real / mismatched signatures
+    EXPECT_FALSE(ed::verify(pk_identity, {}, hex_to_array<ed::kSignatureBytes>(kVectors[0].sig_hex)));
+    std::array<std::uint8_t, ed::kPublicKeyBytes> pk_order2{};
+    std::fill(pk_order2.begin(), pk_order2.end(), 0xFFu);
+    pk_order2[0] = 0xECu;
+    pk_order2[31] = 0x7Fu; // y = p - 1 -> (0, -1) order-2 point
+    EXPECT_FALSE(ed::verify(pk_order2, {}, hex_to_array<ed::kSignatureBytes>(kVectors[0].sig_hex)));
+    std::array<std::uint8_t, ed::kPublicKeyBytes> pk_order4{}; // y = 0 -> order-4 point
+    EXPECT_FALSE(ed::verify(pk_order4, {}, hex_to_array<ed::kSignatureBytes>(kVectors[0].sig_hex)));
+
+    // Reject non-canonical y == p (0x7fff...ffed) and y > p
+    std::array<std::uint8_t, ed::kPublicKeyBytes> y_eq_p{};
+    std::fill(y_eq_p.begin(), y_eq_p.end(), 0xFFu);
+    y_eq_p[0] = 0xEDu;
+    y_eq_p[31] = 0x7Fu;
+    EXPECT_FALSE(ed::verify(y_eq_p, {}, hex_to_array<ed::kSignatureBytes>(kVectors[0].sig_hex)));
+    y_eq_p[0] = 0xEEu;
+    EXPECT_FALSE(ed::verify(y_eq_p, {}, hex_to_array<ed::kSignatureBytes>(kVectors[0].sig_hex)));
+
+    // Reject non-canonical -0 encoding (x=0, sign_bit=1) at y=1 and y=p-1
     std::array<std::uint8_t, ed::kPublicKeyBytes> non_canon_neg_zero{};
     non_canon_neg_zero[0] = 0x01u; // y = 1 => x = 0
     non_canon_neg_zero[31] = 0x80u;
     EXPECT_FALSE(ed::verify(non_canon_neg_zero, {}, hex_to_array<ed::kSignatureBytes>(kVectors[0].sig_hex)));
+    auto pk_order2_neg_zero = pk_order2;
+    pk_order2_neg_zero[31] = 0xFFu; // y = p - 1, sign_bit = 1
+    EXPECT_FALSE(ed::verify(pk_order2_neg_zero, {}, hex_to_array<ed::kSignatureBytes>(kVectors[0].sig_hex)));
+
+    // Reject non-canonical base64url trailing bits (32-byte rem=3, 64-byte rem=2)
+    std::array<std::uint8_t, 32> zero32{};
+    const std::string b64_32 = ed::base64url_encode(zero32);
+    ASSERT_EQ(b64_32.size(), 43u);
+    std::array<std::uint8_t, 32> dec32{};
+    EXPECT_TRUE(ed::base64url_decode_exact(b64_32, dec32));
+    auto bad_b64_32 = b64_32;
+    bad_b64_32.back() = 'B'; // low 2 unused bits != 0
+    EXPECT_FALSE(ed::base64url_decode_exact(bad_b64_32, dec32));
+
+    std::array<std::uint8_t, 64> zero64{};
+    const std::string b64_64 = ed::base64url_encode(zero64);
+    ASSERT_EQ(b64_64.size(), 86u);
+    std::array<std::uint8_t, 64> dec64{};
+    EXPECT_TRUE(ed::base64url_decode_exact(b64_64, dec64));
+    auto bad_b64_64 = b64_64;
+    bad_b64_64.back() = 'B'; // low 4 unused bits != 0
+    EXPECT_FALSE(ed::base64url_decode_exact(bad_b64_64, dec64));
 }
 
 TEST(CoverageGapsTest, LicenseManagerRoundtripAndRejects) {
@@ -416,11 +482,28 @@ TEST(CoverageGapsTest, LicenseManagerRoundtripAndRejects) {
     tampered_sig.back() = (tampered_sig.back() == 'A') ? 'B' : 'A';
     EXPECT_FALSE(LicenseManager::verify_full(tampered_sig).valid);
 
-    // Expired token -> must reject
+    // Expired token boundary: now == expires valid, now > expires invalid
     const auto expired = LicenseManager::sign_token_v2(kTestSeed, make_payload(1u, 100ULL, 1000ULL, 4u));
     EXPECT_TRUE(LicenseManager::verify_full_at(expired, 1000ULL).valid);
     EXPECT_FALSE(LicenseManager::verify_full_at(expired, 1001ULL).valid);
     EXPECT_FALSE(LicenseManager::verify_full(expired).valid);
+
+    // Inverted timestamps (expires != 0 && expires < issued) MUST be rejected
+    const auto inverted_payload = make_payload(2u, 2000ULL, 1999ULL, 9u);
+    LicenseManager::PayloadV2 parsed_inv{};
+    EXPECT_FALSE(LicenseManager::PayloadV2::deserialize(inverted_payload.serialize(), parsed_inv));
+    const auto inverted_tok = LicenseManager::sign_token_v2(kTestSeed, inverted_payload);
+    EXPECT_FALSE(LicenseManager::verify_full_at(inverted_tok, 1500ULL).valid);
+    EXPECT_FALSE(LicenseManager::verify_full_at(inverted_tok, 1999ULL).valid);
+
+    // OCTU2. length & separator boundary checks (135, 137, shifted separator)
+    ASSERT_EQ(ind.size(), 136u);
+    EXPECT_FALSE(LicenseManager::verify_full(ind.substr(0u, 135u)).valid);
+    EXPECT_FALSE(LicenseManager::verify_full(ind + "A").valid);
+    auto shifted_dot = ind;
+    shifted_dot[49] = 'A'; // overwrite '.' separator
+    shifted_dot[48] = '.';
+    EXPECT_FALSE(LicenseManager::verify_full(shifted_dot).valid);
 
     // Wrong signing seed -> must reject
     std::array<std::uint8_t, ed::kSeedBytes> wrong_seed{};

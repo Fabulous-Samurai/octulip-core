@@ -730,3 +730,141 @@ TEST(CoreSupervisorHardening, Round3EdgeCoverageAndContention) {
         EXPECT_TRUE(pool.can_allocate(1));
     }
 }
+
+TEST(CoreSupervisorHardening, MultiPetalBridgeLeaseVsReleaseStress) {
+    using octulip::core::BankPayload;
+    using octulip::core::BankState;
+    using octulip::supervisor::OctahedralMemorySupervisor;
+
+    // 1. Deterministic multi-petal bridge-lease isolation:
+    //    - Acquire two bridge leases on two harvested petals of pool 0.
+    //    - Release one bridge lease while the second remains active:
+    //      the first petal must recycle back to state 0 (grant_feed_slot succeeds)
+    //      while raw release_harvest_slot remains blocked until the second lease ends.
+    {
+        OctahedralMemorySupervisor sup;
+        ASSERT_TRUE(sup.initialize(2));
+        for (int k{0}; k < 3; ++k) {
+            auto* f{sup.grant_feed_slot(0)};
+            ASSERT_NE(f, nullptr);
+            f->data[0] = static_cast<uint8_t>(0xA1 + k);
+            ASSERT_TRUE(sup.commit_feed(0, f, 64));
+            auto* g{sup.grant_grain_slot(0)};
+            ASSERT_NE(g, nullptr);
+            ASSERT_TRUE(sup.commit_grain(0, g));
+        }
+
+        auto* b1{sup.bridge_harvest_acquire_locked(0, 0)};
+        auto* b2{sup.bridge_harvest_acquire_locked(0, 1)};
+        ASSERT_NE(b1, nullptr);
+        ASSERT_NE(b2, nullptr);
+        EXPECT_NE(b1, b2);
+        EXPECT_EQ(b1->header.status, BankState::Harvested);
+        EXPECT_EQ(b2->header.status, BankState::Harvested);
+
+        auto* h3{sup.grant_harvest_slot(0)};
+        ASSERT_NE(h3, nullptr);
+        EXPECT_NE(h3, b1);
+        EXPECT_NE(h3, b2);
+
+        // Both raw overloads must refuse while any bridge lease is held.
+        EXPECT_FALSE(sup.release_harvest_slot(0));
+        EXPECT_FALSE(sup.release_harvest_slot(0, h3));
+
+        // Release one bridge lease while b2 is still active.
+        sup.bridge_harvest_release_locked(0, 0, 0);
+        // Second bridge lease is still active -> raw release still blocked.
+        EXPECT_FALSE(sup.release_harvest_slot(0));
+        EXPECT_FALSE(sup.release_harvest_slot(0, h3));
+        EXPECT_EQ(b2->header.status, BankState::Harvested);
+        // One petal was freed despite the second active bridge lease.
+        auto* recycled{sup.grant_feed_slot(0)};
+        ASSERT_NE(recycled, nullptr);
+        ASSERT_TRUE(sup.commit_feed(0, recycled, 32));
+
+        // Release second bridge lease -> raw release on h3 now succeeds.
+        sup.bridge_harvest_release_locked(0, 1, 0);
+        EXPECT_TRUE(sup.release_harvest_slot(0, h3));
+        sup.reset();
+    }
+
+    // 2. Concurrent multi-petal stress: bridge_harvest_acquire_locked / release_locked
+    //    vs grant_harvest_slot / release_harvest_slot and producer/consumer pipeline.
+    {
+        OctahedralMemorySupervisor sup;
+        ASSERT_TRUE(sup.initialize(4));
+
+        std::atomic<bool> stop{false};
+        std::atomic<uint64_t> bridge_ops{0};
+        std::atomic<uint64_t> raw_releases{0};
+        std::atomic<uint64_t> produced{0};
+
+        std::thread pipeline([&]() {
+            while (!stop.load(std::memory_order_relaxed)) {
+                if (auto* f = sup.grant_feed_slot(0)) {
+                    f->data[0] = 0x5Au;
+                    f->header.tag = 0x5A5A5A5AULL;
+                    if (sup.commit_feed(0, f, 64)) {
+                        produced.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                if (auto* g = sup.grant_grain_slot(0)) {
+                    (void)sup.commit_grain(0, g);
+                }
+            }
+        });
+
+        std::array<std::thread, 2> bridges;
+        for (size_t b_idx{0}; b_idx < bridges.size(); ++b_idx) {
+            bridges[b_idx] = std::thread([&, b_idx]() {
+                for (int iter{0}; iter < 600; ++iter) {
+                    if (auto* bank = sup.bridge_harvest_acquire_locked(
+                            0, static_cast<uint8_t>(b_idx))) {
+                        EXPECT_EQ(bank->header.status, BankState::Harvested);
+                        EXPECT_EQ(bank->data[0], 0x5Au);
+                        EXPECT_EQ(bank->header.tag, 0x5A5A5A5AULL);
+                        EXPECT_FALSE(sup.release_harvest_slot(0));
+                        EXPECT_FALSE(sup.release_harvest_slot(0, bank));
+                        bridge_ops.fetch_add(1, std::memory_order_relaxed);
+                        sup.bridge_harvest_release_locked(
+                            0, static_cast<uint8_t>(b_idx), static_cast<uint64_t>(iter));
+                    } else {
+                        std::this_thread::yield();
+                    }
+                }
+            });
+        }
+
+        std::thread raw_harvester([&]() {
+            while (!stop.load(std::memory_order_relaxed)) {
+                if (auto* h = sup.grant_harvest_slot(0)) {
+                    EXPECT_EQ(h->header.status, BankState::Harvested);
+                    EXPECT_EQ(h->data[0], 0x5Au);
+                    while (!sup.release_harvest_slot(0, h)) {
+                        if (stop.load(std::memory_order_acquire)) {
+                            // Ensure any acquired slot drains cleanly after leases clear.
+                            std::this_thread::yield();
+                            continue;
+                        }
+                        std::this_thread::yield();
+                    }
+                    raw_releases.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    std::this_thread::yield();
+                }
+            }
+        });
+
+        for (auto& t : bridges) {
+            t.join();
+        }
+        stop.store(true, std::memory_order_release);
+        pipeline.join();
+        raw_harvester.join();
+
+        EXPECT_GT(bridge_ops.load(), 0u);
+        EXPECT_GT(produced.load(), 0u);
+        (void)raw_releases.load();
+        sup.reset();
+    }
+}
