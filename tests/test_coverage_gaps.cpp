@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <thread>
@@ -34,7 +35,14 @@
 #endif
 #include "storage/async_db_pump.hpp"
 #include "storage/duckdb_telemetry_bridge.hpp"
+#include "storage/record_sink.hpp"
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL_HYBRID_STUB) && OCTULIP_ENABLE_EXPERIMENTAL_HYBRID_STUB && \
+    __has_include("storage/hybrid_engine.hpp")
+#define OCTULIP_HAS_HYBRID_STUB 1
 #include "storage/hybrid_engine.hpp"
+#else
+#define OCTULIP_HAS_HYBRID_STUB 0
+#endif
 #include "supervisor/epoch_guard.hpp"
 #include "supervisor/memory_supervisor.hpp"
 #include "supervisor/topology_matrix.hpp"
@@ -207,12 +215,14 @@ TEST(CoverageGapsTest, RingAndDequeValidation) {
     EXPECT_FALSE(dq.push(task));
 }
 
+#if OCTULIP_HAS_HYBRID_STUB
 TEST(CoverageGapsTest, HybridEngineAnalyticalQueries) {
     octulip::storage::HybridDatabaseEngine db;
     EXPECT_TRUE(db.execute_query("SELECT a FROM t GROUP BY a").routed_to_duckdb);
     EXPECT_TRUE(db.execute_query("SELECT SUM(a) FROM t").routed_to_duckdb);
     EXPECT_FALSE(db.execute_query("INSERT INTO t VALUES (1)").routed_to_duckdb);
 }
+#endif
 
 TEST(CoverageGapsTest, EpochGuardGrainHarvestBackoff) {
     auto sup = std::make_unique<octulip::supervisor::OctahedralMemorySupervisor>();
@@ -546,24 +556,58 @@ TEST(CoverageGapsTest, LicenseManagerRoundtripAndRejects) {
 }
 #endif
 
+namespace {
+
+class CountingRecordSink final : public octulip::storage::IRecordSink {
+public:
+    [[nodiscard]] bool ingest_record(const octulip::security::SecureCacheCell& cell) noexcept override {
+        try {
+            std::scoped_lock lock{mu_};
+            seq_ids_.push_back(cell.header.sequence_id);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+
+    [[nodiscard]] std::vector<uint32_t> snapshot() const {
+        std::scoped_lock lock{mu_};
+        return seq_ids_;
+    }
+
+private:
+    mutable std::mutex mu_{};
+    std::vector<uint32_t> seq_ids_{};
+};
+
+} // namespace
+
 TEST(CoverageGapsTest, AsyncDBPumpStartPushStop) {
-    octulip::storage::HybridDatabaseEngine db;
+    octulip::storage::NullRecordSink null_sink;
+    octulip::security::SecureCacheCell probe{};
+    probe.header.sequence_id = 42u;
+    EXPECT_TRUE(null_sink.ingest_record(probe));
+
+    CountingRecordSink sink;
     auto rb = std::make_unique<octulip::protocol::ReorderBuffer<64>>();
-    octulip::storage::AsyncDBPump pump(db, *rb);
+    octulip::storage::AsyncDBPump pump{sink, *rb};
 
     pump.start();
     pump.start(); // idempotent
 
     octulip::security::SecureCacheCell pkt1{};
-    pkt1.header.sequence_id = 1;
+    pkt1.header.sequence_id = 1u;
     EXPECT_TRUE(rb->receive_packet(pkt1));
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
     octulip::security::SecureCacheCell pkt2{};
-    pkt2.header.sequence_id = 2;
+    pkt2.header.sequence_id = 2u;
     EXPECT_TRUE(rb->receive_packet(pkt2));
     pump.stop();
     pump.stop(); // idempotent
+
+    const std::vector<uint32_t> expected{1u, 2u};
+    EXPECT_EQ(sink.snapshot(), expected);
 }
 
 TEST(CoverageGapsTest, RegistryDenseAndReset) {
@@ -1275,6 +1319,7 @@ TEST(CoverageGapsTest, ReorderBufferWindowBoundsAndSlotStates) {
     EXPECT_EQ(rb->get_expected_seq(), 17u);
 }
 
+#if OCTULIP_HAS_HYBRID_STUB
 TEST(CoverageGapsTest, HybridEngineIngestWindowAndReadRatioBranches) {
     octulip::storage::HybridDatabaseEngine db;
 
@@ -1303,6 +1348,7 @@ TEST(CoverageGapsTest, HybridEngineIngestWindowAndReadRatioBranches) {
     EXPECT_EQ(db.get_writes(), 2u);
     EXPECT_EQ(db.get_reads(), 1u);
 }
+#endif
 
 TEST(CoverageGapsTest, PetalSlabViewBulkPushBoundaries) {
     octulip::core::BankPayload bank;

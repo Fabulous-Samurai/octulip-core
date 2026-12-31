@@ -124,11 +124,21 @@ if(OCTULIP_ENABLE_EXPERIMENTAL AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ai/ba
   set(OCTULIP_ENABLE_EXPERIMENTAL OFF CACHE BOOL "Enable experimental AI, colony, and GPU modules" FORCE)
 endif()
 
+option(OCTULIP_ENABLE_EXPERIMENTAL_HYBRID_STUB
+       "Enable legacy HybridDatabaseEngine routing stub tests"
+       OFF)
+if(OCTULIP_ENABLE_EXPERIMENTAL_HYBRID_STUB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage/hybrid_engine.hpp")
+  set(_octulip_hybrid_stub_enabled 1)
+else()
+  set(_octulip_hybrid_stub_enabled 0)
+endif()
+
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 target_compile_definitions(octulip_compiler_flags INTERFACE
     OCTULIP_ENABLE_EXPERIMENTAL=$<IF:$<BOOL:${OCTULIP_ENABLE_EXPERIMENTAL}>,1,0>
+    OCTULIP_ENABLE_EXPERIMENTAL_HYBRID_STUB=${_octulip_hybrid_stub_enabled}
 )
 
 # Zero-dependency header-only core target (for downstream robotics / ROS 2 / C++ consumers)
@@ -387,6 +397,7 @@ endif()
 
 endif() # NOT OCTULIP_HEADER_ONLY OR OCTULIP_BUILD_SHARED
 
+
 # ---------------------------------------------------------------------------
 
 # 4. KURULUM (INSTALL) VE PAKETLEME
@@ -473,7 +484,7 @@ install(DIRECTORY security/   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/se
 
 install(DIRECTORY runtime/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/runtime    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 
-install(DIRECTORY storage/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/storage    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+install(DIRECTORY storage/    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/octulip/storage    FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp" PATTERN "hybrid_engine.hpp" EXCLUDE)
 
 
 
@@ -779,7 +790,11 @@ if(BUILD_TESTING AND GTest_FOUND)
 
   octulip_test(OctulipCore       tests/test_octulip_core.cpp)
 
-  octulip_test_plain(HybridStorage tests/test_hybrid_storage.cpp)
+  if(OCTULIP_ENABLE_EXPERIMENTAL_HYBRID_STUB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/storage/hybrid_engine.hpp")
+
+    octulip_test_plain(HybridStorage tests/test_hybrid_storage.cpp)
+
+  endif()
 
   octulip_test_plain(FullPipelineStress tests/test_full_pipeline_stress.cpp)
 
@@ -791,6 +806,10 @@ if(BUILD_TESTING AND GTest_FOUND)
 
   octulip_test(CoverageGaps      tests/test_coverage_gaps.cpp)
   target_compile_definitions(test_CoverageGaps PRIVATE OCTULIP_ENABLE_KEYGEN=1)
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_milestone_acceptance.cpp")
+    octulip_test(MilestoneAcceptance tests/test_milestone_acceptance.cpp)
+  endif()
 
   if(OCTULIP_ENABLE_LICENSING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_license_lifecycle.cpp")
     octulip_test(LicenseLifecycle tests/test_license_lifecycle.cpp)
@@ -925,7 +944,7 @@ if(BUILD_TESTING AND GTest_FOUND)
       WsMinimalHardening IpcStorageHardening CoreSupervisorHardening HardenedCodecFallback
       sprint1_verification sprint2_supervisor_tests
       Sprint7Ecs Sprint8SecureCell Sprint9Reorder
-      OctulipCore HybridStorage)
+      OctulipCore HybridStorage MilestoneAcceptance)
     if(TEST ${_fast_t})
       set_tests_properties(${_fast_t} PROPERTIES LABELS "fast")
     endif()
@@ -1104,4 +1123,31 @@ if(OCTULIP_EXT_FLIGHT_TELEMETRY)
 endif()
 
 endif() # NOT OCTULIP_HEADER_ONLY OR OCTULIP_BUILD_SHARED
+
+# ---------------------------------------------------------------------------
+# 10. TLA+ NDJSON TRACE EMITTER (Milestone H2 — standalone, zero extra deps)
+# ---------------------------------------------------------------------------
+option(OCTULIP_BUILD_TRACE_EMITTER "Build standalone TLA+ NDJSON trace emitter" OFF)
+if(OCTULIP_BUILD_TRACE_EMITTER)
+  add_executable(octulip_tla_trace_emitter verify/tla_trace_emitter.cpp)
+  target_link_libraries(octulip_tla_trace_emitter PRIVATE octulip_core)
+  if(NOT WIN32)
+    target_link_libraries(octulip_tla_trace_emitter PRIVATE Threads::Threads)
+  endif()
+  target_compile_definitions(octulip_tla_trace_emitter PRIVATE OCTULIP_ENABLE_TLA_TRACE=1)
+  if(MSVC)
+    target_compile_options(octulip_tla_trace_emitter PRIVATE /W4 /permissive- /Zc:preprocessor /utf-8)
+  else()
+    target_compile_options(octulip_tla_trace_emitter PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# 11. H3 COMPARATIVE MICROBENCHMARKS (standalone or opt-in, zero core deps)
+# ---------------------------------------------------------------------------
+option(OCTULIP_BUILD_MICROBENCH "Build H3 comparative micro-primitive benchmarks" OFF)
+if(OCTULIP_BUILD_MICROBENCH)
+  add_subdirectory(benchmarks/micro EXCLUDE_FROM_ALL)
+endif()
+
 

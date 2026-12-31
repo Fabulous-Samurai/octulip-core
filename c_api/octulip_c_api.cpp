@@ -3,7 +3,7 @@
 #include "octulip_c_api.h"
 
 // Mevcut sistemlerin
-#include "../storage/hybrid_engine.hpp"
+#include "../storage/record_sink.hpp"
 #include "../protocol/reorder_buffer.hpp"
 #include "../security/secure_cache_cell.hpp"
 #include "../security/hardened_codec.hpp"
@@ -118,7 +118,8 @@ static std::atomic<int32_t> g_license_tier{1};
 #endif
 
 struct OctulipRuntimeContext {
-    octulip::storage::HybridDatabaseEngine db{};
+    std::unique_ptr<octulip::storage::ISqlSink> sql_sink{
+        std::make_unique<octulip::storage::DefaultSqlDispatchSink>()};
     octulip::protocol::ReorderBuffer<64> ring_buffer{};
     std::atomic<uint64_t> processed_count{0};
 };
@@ -217,8 +218,9 @@ OCTULIP_API int32_t octulip_execute_sql(OctulipHandle handle, const char* sql, i
     if (!handle || !sql) [[unlikely]] return -1;
     try {
         auto* ctx = static_cast<OctulipRuntimeContext*>(handle);
+        if (!ctx->sql_sink) [[unlikely]] return -1;
 
-        auto res = ctx->db.execute_query(sql);
+        const auto res = ctx->sql_sink->execute_query(sql);
         if (out_duckdb_routed) {
             *out_duckdb_routed = res.routed_to_duckdb ? 1 : 0;
         }

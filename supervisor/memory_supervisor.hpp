@@ -2,6 +2,7 @@
 
 #include "../include/config.hpp"
 #include "../include/payload.hpp"
+#include "../include/telemetry/tla_trace.hpp"
 #include "topology_matrix.hpp"
 #include <vector>
 #include <memory>
@@ -11,22 +12,31 @@
 #include <atomic>
 #include <algorithm>
 #include <utility>
+#if OCTULIP_ENABLE_TLA_TRACE
+#include <mutex>
+#endif
 
 namespace octulip::supervisor {
 
 class OctahedralMemorySupervisor {
     private:
+    struct alignas(64) PetalSlot {
+        std::atomic<uint32_t> state{0};
+        std::atomic<octulip::core::BankPayload*> bank{nullptr};
+        std::atomic<uint32_t> lease_owner{0};
+    };
+    static_assert(sizeof(PetalSlot) == 64 && alignof(PetalSlot) == 64,
+                  "Each PetalSlot must occupy a dedicated 64B cache line");
+
     struct alignas(64) Tulip {
-        std::array<std::atomic<octulip::core::BankPayload*>, 3> petals{};
-        alignas(64) std::array<std::atomic<uint32_t>, 3> states{{0, 0, 0}};
+        std::array<PetalSlot, 3> slots{};
+        alignas(64) std::atomic<uint32_t> bridge_leases{0};
     };
 
     static constexpr uint32_t kStateBridgeLeased = 7;
 
     std::array<Tulip, octulip::core::POOL_COUNT> tulips_{};
     std::unique_ptr<octulip::core::BankPayload[]> heap_petal_backing_;
-    std::array<std::atomic<uint32_t>, octulip::core::POOL_COUNT> bridge_lease_count_{};
-    std::array<std::array<std::atomic<uint32_t>, 3>, octulip::core::POOL_COUNT> petal_leases_{};
 
 struct SpinGuard {
     std::atomic_flag& flag;
@@ -105,12 +115,10 @@ OctahedralMemorySupervisor() = default;
 [[nodiscard]] bool initialize(size_t initial_banks_per_pool = 3) noexcept {
     arena_backed_ = false;
     reset_slab_pools_state();
-    for (auto& leases : bridge_lease_count_) {
-        leases.store(0, std::memory_order_release);
-    }
-    for (auto& pool_leases : petal_leases_) {
-        for (auto& petal_lease : pool_leases) {
-            petal_lease.store(0, std::memory_order_release);
+    for (auto& tulip : tulips_) {
+        tulip.bridge_leases.store(0, std::memory_order_release);
+        for (auto& slot : tulip.slots) {
+            slot.lease_owner.store(0, std::memory_order_release);
         }
     }
     if (initial_banks_per_pool > octulip::core::MAX_BANK_COUNT) return false;
@@ -126,8 +134,8 @@ OctahedralMemorySupervisor() = default;
         for (size_t j = 0; j < 3; ++j) {
             auto* ptr = &heap_petal_backing_[i * 3 + j];
             ptr->clear();
-            tulips_[i].petals[j].store(ptr, std::memory_order_relaxed);
-            tulips_[i].states[j].store(0, std::memory_order_relaxed);
+            tulips_[i].slots[j].bank.store(ptr, std::memory_order_relaxed);
+            tulips_[i].slots[j].state.store(0, std::memory_order_relaxed);
         }
     }
     for (size_t i = 0; i < octulip::core::POOL_COUNT; ++i) {
@@ -152,12 +160,10 @@ OctahedralMemorySupervisor() = default;
                                        size_t initial_banks_per_pool = 16) noexcept {
     arena_backed_ = false;
     reset_slab_pools_state();
-    for (auto& leases : bridge_lease_count_) {
-        leases.store(0, std::memory_order_release);
-    }
-    for (auto& pool_leases : petal_leases_) {
-        for (auto& petal_lease : pool_leases) {
-            petal_lease.store(0, std::memory_order_release);
+    for (auto& tulip : tulips_) {
+        tulip.bridge_leases.store(0, std::memory_order_release);
+        for (auto& slot : tulip.slots) {
+            slot.lease_owner.store(0, std::memory_order_release);
         }
     }
     if (!arena_base || initial_banks_per_pool > octulip::core::MAX_BANK_COUNT) return false;
@@ -181,8 +187,8 @@ OctahedralMemorySupervisor() = default;
         for (size_t j = 0; j < 3; ++j) {
             auto* ptr = &base[cursor++];
             ptr->clear();
-            tulips_[i].petals[j].store(ptr, std::memory_order_relaxed);
-            tulips_[i].states[j].store(0, std::memory_order_relaxed);
+            tulips_[i].slots[j].bank.store(ptr, std::memory_order_relaxed);
+            tulips_[i].slots[j].state.store(0, std::memory_order_relaxed);
         }
     }
 
@@ -217,18 +223,12 @@ void reset() noexcept {
     reset_slab_pools_state();
     heap_petal_backing_.reset();
     for (auto& tulip : tulips_) {
-        for (int j = 0; j < 3; ++j) {
-            tulip.petals[j].store(nullptr, std::memory_order_release);
-            tulip.states[j].store(0, std::memory_order_release);
+        for (auto& slot : tulip.slots) {
+            slot.bank.store(nullptr, std::memory_order_release);
+            slot.state.store(0, std::memory_order_release);
+            slot.lease_owner.store(0, std::memory_order_release);
         }
-    }
-    for (auto& leases : bridge_lease_count_) {
-        leases.store(0, std::memory_order_release);
-    }
-    for (auto& pool_leases : petal_leases_) {
-        for (auto& petal_lease : pool_leases) {
-            petal_lease.store(0, std::memory_order_release);
-        }
+        tulip.bridge_leases.store(0, std::memory_order_release);
     }
 }
 
@@ -242,12 +242,29 @@ void expand_pool(uint8_t pool_id, size_t num_banks_to_add) noexcept {
 [[nodiscard]] octulip::core::BankPayload* grant_feed_slot(uint8_t pool_id) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
     Tulip& tulip = tulips_[pool_id];
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+#endif
     for (int i = 0; i < 3; ++i) {
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != 0u) continue;
         uint32_t expected = 0;
-        if (tulip.states[i].compare_exchange_strong(expected, 1)) {
+        if (tulip.slots[i].state.compare_exchange_strong(
+                expected, 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             // State 1 (Writing) artik bu thread'e ait; header.status burada guvenli.
-            auto* p = tulip.petals[i].load(std::memory_order_acquire);
+            auto* p = tulip.slots[i].bank.load(std::memory_order_acquire);
             p->header.status = octulip::core::BankState::Writing;
+#if OCTULIP_ENABLE_TLA_TRACE
+            rec.emit_supervisor_locked(
+                "BeginFeed",
+                static_cast<std::int32_t>(pool_id),
+                static_cast<std::int32_t>(i),
+                0u,
+                -1,
+                -1,
+                1u,
+                tulip.bridge_leases.load(std::memory_order_relaxed));
+#endif
             return p;
         }
     }
@@ -260,17 +277,63 @@ void expand_pool(uint8_t pool_id, size_t num_banks_to_add) noexcept {
 void commit_feed(uint8_t pool_id, uint32_t bytes) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return;
     Tulip& tulip = tulips_[pool_id];
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    int matched_petal = -1;
+    octulip::core::BankPayload* matched_bank = nullptr;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        for (int i = 0; i < 3; ++i) {
+            if (tulip.slots[i].state.load(std::memory_order_relaxed) != 1u) continue;
+            uint32_t expected = 1;
+            if (tulip.slots[i].state.compare_exchange_strong(
+                    expected, 10, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                matched_petal = i;
+                matched_bank = tulip.slots[i].bank.load(std::memory_order_acquire);
+                rec.emit_supervisor_locked(
+                    "CommitFeedBegin",
+                    static_cast<std::int32_t>(pool_id),
+                    matched_petal,
+                    0u,
+                    -1,
+                    -1,
+                    10u,
+                    tulip.bridge_leases.load(std::memory_order_relaxed));
+                break;
+            }
+        }
+    }
+    if (matched_petal < 0 || !matched_bank) return;
+    matched_bank->header.payload_bytes = bytes;
+    matched_bank->header.status = octulip::core::BankState::Ready;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        tulip.slots[matched_petal].state.store(2, std::memory_order_release);
+        rec.emit_supervisor_locked(
+            "CommitFeedEnd",
+            static_cast<std::int32_t>(pool_id),
+            matched_petal,
+            0u,
+            -1,
+            -1,
+            2u,
+            tulip.bridge_leases.load(std::memory_order_relaxed));
+    }
+#else
     for (int i = 0; i < 3; ++i) {
         // State 1 -> 10 (Committing) -> 2 (Ready): header yazimi yayindan ONCE biter.
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != 1u) continue;
         uint32_t expected = 1;
-        if (tulip.states[i].compare_exchange_strong(expected, 10, std::memory_order_acq_rel)) {
-            auto* p = tulip.petals[i].load(std::memory_order_acquire);
+        if (tulip.slots[i].state.compare_exchange_strong(
+                expected, 10, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            auto* p = tulip.slots[i].bank.load(std::memory_order_acquire);
             p->header.payload_bytes = bytes;
             p->header.status = octulip::core::BankState::Ready;
-            tulip.states[i].store(2, std::memory_order_release);
+            tulip.slots[i].state.store(2, std::memory_order_release);
             return;
         }
     }
+#endif
 }
 
 // Ownership-safe multi-producer commit: publishes only if `bank` matches the
@@ -278,28 +341,92 @@ void commit_feed(uint8_t pool_id, uint32_t bytes) noexcept {
 bool commit_feed(uint8_t pool_id, octulip::core::BankPayload* bank, uint32_t bytes) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT || !bank) return false;
     Tulip& tulip = tulips_[pool_id];
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    int matched_petal = -1;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        for (int i = 0; i < 3; ++i) {
+            if (tulip.slots[i].bank.load(std::memory_order_acquire) != bank) continue;
+            if (tulip.slots[i].state.load(std::memory_order_relaxed) != 1u) return false;
+            if (uint32_t expected = 1;
+                tulip.slots[i].state.compare_exchange_strong(
+                    expected, 10, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                matched_petal = i;
+                rec.emit_supervisor_locked(
+                    "CommitFeedBegin",
+                    static_cast<std::int32_t>(pool_id),
+                    matched_petal,
+                    0u,
+                    -1,
+                    -1,
+                    10u,
+                    tulip.bridge_leases.load(std::memory_order_relaxed));
+                break;
+            }
+            return false;
+        }
+    }
+    if (matched_petal < 0) return false;
+    bank->header.payload_bytes = bytes;
+    bank->header.status = octulip::core::BankState::Ready;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        tulip.slots[matched_petal].state.store(2, std::memory_order_release);
+        rec.emit_supervisor_locked(
+            "CommitFeedEnd",
+            static_cast<std::int32_t>(pool_id),
+            matched_petal,
+            0u,
+            -1,
+            -1,
+            2u,
+            tulip.bridge_leases.load(std::memory_order_relaxed));
+    }
+    return true;
+#else
     for (int i = 0; i < 3; ++i) {
-        if (tulip.petals[i].load(std::memory_order_acquire) != bank) continue;
+        if (tulip.slots[i].bank.load(std::memory_order_acquire) != bank) continue;
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != 1u) return false;
         if (uint32_t expected = 1;
-            tulip.states[i].compare_exchange_strong(expected, 10, std::memory_order_acq_rel)) {
+            tulip.slots[i].state.compare_exchange_strong(
+                expected, 10, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             bank->header.payload_bytes = bytes;
             bank->header.status = octulip::core::BankState::Ready;
-            tulip.states[i].store(2, std::memory_order_release);
+            tulip.slots[i].state.store(2, std::memory_order_release);
             return true;
         }
         return false;
     }
     return false;
+#endif
 }
 
 [[nodiscard]] octulip::core::BankPayload* grant_grain_slot(uint8_t pool_id) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
     Tulip& tulip = tulips_[pool_id];
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+#endif
     for (int i = 0; i < 3; ++i) {
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != 2u) continue;
         uint32_t expected = 2;
-        if (tulip.states[i].compare_exchange_strong(expected, 3)) {
-            auto* p = tulip.petals[i].load(std::memory_order_acquire);
+        if (tulip.slots[i].state.compare_exchange_strong(
+                expected, 3, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            auto* p = tulip.slots[i].bank.load(std::memory_order_acquire);
             p->header.status = octulip::core::BankState::Reading;
+#if OCTULIP_ENABLE_TLA_TRACE
+            rec.emit_supervisor_locked(
+                "BeginGrain",
+                static_cast<std::int32_t>(pool_id),
+                static_cast<std::int32_t>(i),
+                0u,
+                -1,
+                -1,
+                3u,
+                tulip.bridge_leases.load(std::memory_order_relaxed));
+#endif
             return p;
         }
     }
@@ -311,46 +438,212 @@ bool commit_feed(uint8_t pool_id, octulip::core::BankPayload* bank, uint32_t byt
 void commit_grain(uint8_t pool_id) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return;
     Tulip& tulip = tulips_[pool_id];
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    int matched_petal = -1;
+    octulip::core::BankPayload* matched_bank = nullptr;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        for (int i = 0; i < 3; ++i) {
+            if (tulip.slots[i].state.load(std::memory_order_relaxed) != 3u) continue;
+            uint32_t expected = 3;
+            if (tulip.slots[i].state.compare_exchange_strong(
+                    expected, 30, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                matched_petal = i;
+                matched_bank = tulip.slots[i].bank.load(std::memory_order_acquire);
+                rec.emit_supervisor_locked(
+                    "CommitGrainBegin",
+                    static_cast<std::int32_t>(pool_id),
+                    matched_petal,
+                    0u,
+                    -1,
+                    -1,
+                    30u,
+                    tulip.bridge_leases.load(std::memory_order_relaxed));
+                break;
+            }
+        }
+    }
+    if (matched_petal < 0 || !matched_bank) return;
+    matched_bank->header.status = octulip::core::BankState::Harvested;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        tulip.slots[matched_petal].state.store(4, std::memory_order_release);
+        rec.emit_supervisor_locked(
+            "CommitGrainEnd",
+            static_cast<std::int32_t>(pool_id),
+            matched_petal,
+            0u,
+            -1,
+            -1,
+            4u,
+            tulip.bridge_leases.load(std::memory_order_relaxed));
+    }
+#else
     for (int i = 0; i < 3; ++i) {
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != 3u) continue;
         uint32_t expected = 3;
         // State 3 -> 30 (Committing grain) -> 4 (Harvested)
-        if (tulip.states[i].compare_exchange_strong(expected, 30, std::memory_order_acq_rel)) {
-            auto* p = tulip.petals[i].load(std::memory_order_acquire);
+        if (tulip.slots[i].state.compare_exchange_strong(
+                expected, 30, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            auto* p = tulip.slots[i].bank.load(std::memory_order_acquire);
             p->header.status = octulip::core::BankState::Harvested;
-            tulip.states[i].store(4, std::memory_order_release);
+            tulip.slots[i].state.store(4, std::memory_order_release);
             return;
         }
     }
+#endif
 }
 
 // Ownership-safe multi-consumer commit: transitions only the slot matching `bank`.
 bool commit_grain(uint8_t pool_id, octulip::core::BankPayload* bank) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT || !bank) return false;
     Tulip& tulip = tulips_[pool_id];
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    int matched_petal = -1;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        for (int i = 0; i < 3; ++i) {
+            if (tulip.slots[i].bank.load(std::memory_order_acquire) != bank) continue;
+            if (tulip.slots[i].state.load(std::memory_order_relaxed) != 3u) return false;
+            if (uint32_t expected = 3;
+                tulip.slots[i].state.compare_exchange_strong(
+                    expected, 30, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                matched_petal = i;
+                rec.emit_supervisor_locked(
+                    "CommitGrainBegin",
+                    static_cast<std::int32_t>(pool_id),
+                    matched_petal,
+                    0u,
+                    -1,
+                    -1,
+                    30u,
+                    tulip.bridge_leases.load(std::memory_order_relaxed));
+                break;
+            }
+            return false;
+        }
+    }
+    if (matched_petal < 0) return false;
+    bank->header.status = octulip::core::BankState::Harvested;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        tulip.slots[matched_petal].state.store(4, std::memory_order_release);
+        rec.emit_supervisor_locked(
+            "CommitGrainEnd",
+            static_cast<std::int32_t>(pool_id),
+            matched_petal,
+            0u,
+            -1,
+            -1,
+            4u,
+            tulip.bridge_leases.load(std::memory_order_relaxed));
+    }
+    return true;
+#else
     for (int i = 0; i < 3; ++i) {
-        if (tulip.petals[i].load(std::memory_order_acquire) != bank) continue;
+        if (tulip.slots[i].bank.load(std::memory_order_acquire) != bank) continue;
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != 3u) return false;
         if (uint32_t expected = 3;
-            tulip.states[i].compare_exchange_strong(expected, 30, std::memory_order_acq_rel)) {
+            tulip.slots[i].state.compare_exchange_strong(
+                expected, 30, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             bank->header.status = octulip::core::BankState::Harvested;
-            tulip.states[i].store(4, std::memory_order_release);
+            tulip.slots[i].state.store(4, std::memory_order_release);
             return true;
         }
         return false;
     }
     return false;
+#endif
 }
 
 [[nodiscard]] octulip::core::BankPayload* grant_harvest_slot(uint8_t pool_id) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
     Tulip& tulip = tulips_[pool_id];
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+#endif
     for (int i = 0; i < 3; ++i) {
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != 4u) continue;
         uint32_t expected = 4;
-        if (tulip.states[i].compare_exchange_strong(expected, 5)) {
-            return tulip.petals[i].load(std::memory_order_acquire);
+        if (tulip.slots[i].state.compare_exchange_strong(
+                expected, 5, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            auto* p = tulip.slots[i].bank.load(std::memory_order_acquire);
+#if OCTULIP_ENABLE_TLA_TRACE
+            rec.emit_supervisor_locked(
+                "BeginHarvest",
+                static_cast<std::int32_t>(pool_id),
+                static_cast<std::int32_t>(i),
+                0u,
+                -1,
+                -1,
+                5u,
+                tulip.bridge_leases.load(std::memory_order_relaxed));
+#endif
+            return p;
         }
     }
     return nullptr;
 }
+
+#if OCTULIP_ENABLE_TLA_TRACE
+void lock_neighbor_for_swap_locked(uint8_t pool_id,
+                                   Tulip& tulip,
+                                   int petal_idx,
+                                   std::int32_t& out_swap_pool,
+                                   std::int32_t& out_swap_petal) noexcept {
+    out_swap_pool = -1;
+    out_swap_petal = -1;
+    if (pool_id >= octulip::core::POOL_COUNT || petal_idx < 0 || petal_idx >= 3) return;
+    for (int edge = 0; edge < 3; ++edge) {
+        uint8_t neighbor_pool = get_neighbor_pool(pool_id, static_cast<uint8_t>(edge));
+        if (neighbor_pool >= octulip::core::POOL_COUNT) continue;
+        Tulip& neighbor_tulip = tulips_[neighbor_pool];
+        for (int j = 0; j < 3; ++j) {
+            if (neighbor_tulip.slots[j].state.load(std::memory_order_relaxed) != 0u) continue;
+            if (uint32_t neighbor_expected = 0;
+                !neighbor_tulip.slots[j].state.compare_exchange_strong(
+                    neighbor_expected, 6, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                continue;
+            }
+            auto* a = tulip.slots[petal_idx].bank.load(std::memory_order_relaxed);
+            auto* b = neighbor_tulip.slots[j].bank.load(std::memory_order_relaxed);
+            if (!a || !b || a == b) {
+                neighbor_tulip.slots[j].state.store(0, std::memory_order_release);
+                continue;
+            }
+            out_swap_pool = static_cast<std::int32_t>(neighbor_pool);
+            out_swap_petal = static_cast<std::int32_t>(j);
+            return;
+        }
+    }
+}
+
+void finish_swap_and_clear_locked(Tulip& tulip,
+                                  int petal_idx,
+                                  std::int32_t swap_pool,
+                                  std::int32_t swap_petal) noexcept {
+    if (swap_pool >= 0 && swap_pool < static_cast<std::int32_t>(octulip::core::POOL_COUNT) &&
+        swap_petal >= 0 && swap_petal < 3) {
+        Tulip& neighbor_tulip = tulips_[static_cast<size_t>(swap_pool)];
+        auto* a = tulip.slots[petal_idx].bank.load(std::memory_order_relaxed);
+        auto* b = neighbor_tulip.slots[static_cast<size_t>(swap_petal)].bank.load(std::memory_order_relaxed);
+        tulip.slots[petal_idx].bank.store(b, std::memory_order_release);
+        neighbor_tulip.slots[static_cast<size_t>(swap_petal)].bank.store(a, std::memory_order_release);
+        if (a) {
+            a->clear();
+            a->header.status = octulip::core::BankState::Uninitialized;
+        }
+        neighbor_tulip.slots[static_cast<size_t>(swap_petal)].state.store(0, std::memory_order_release);
+    }
+    if (auto* p = tulip.slots[petal_idx].bank.load(std::memory_order_acquire)) {
+        p->clear();
+        p->header.status = octulip::core::BankState::Uninitialized;
+    }
+}
+#endif
 
 bool try_swap_with_neighbor(uint8_t pool_id, Tulip& tulip, int petal_idx) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT || petal_idx < 0 || petal_idx >= 3) return false;
@@ -359,23 +652,25 @@ bool try_swap_with_neighbor(uint8_t pool_id, Tulip& tulip, int petal_idx) noexce
         if (neighbor_pool >= octulip::core::POOL_COUNT) continue;
         Tulip& neighbor_tulip = tulips_[neighbor_pool];
         for (int j = 0; j < 3; ++j) {
+            if (neighbor_tulip.slots[j].state.load(std::memory_order_relaxed) != 0u) continue;
             if (uint32_t neighbor_expected = 0;
-                !neighbor_tulip.states[j].compare_exchange_strong(neighbor_expected, 6)) {
+                !neighbor_tulip.slots[j].state.compare_exchange_strong(
+                    neighbor_expected, 6, std::memory_order_acq_rel, std::memory_order_relaxed)) {
                 continue;
             }
-            auto* a = tulip.petals[petal_idx].load(std::memory_order_relaxed);
-            auto* b = neighbor_tulip.petals[j].load(std::memory_order_relaxed);
+            auto* a = tulip.slots[petal_idx].bank.load(std::memory_order_relaxed);
+            auto* b = neighbor_tulip.slots[j].bank.load(std::memory_order_relaxed);
             if (!a || !b || a == b) {
-                neighbor_tulip.states[j].store(0, std::memory_order_release);
+                neighbor_tulip.slots[j].state.store(0, std::memory_order_release);
                 continue;
             }
-            tulip.petals[petal_idx].store(b, std::memory_order_release);
-            neighbor_tulip.petals[j].store(a, std::memory_order_release);
+            tulip.slots[petal_idx].bank.store(b, std::memory_order_release);
+            neighbor_tulip.slots[j].bank.store(a, std::memory_order_release);
             // Recycle the old harvested bank back to the neighbor as a clean
             // free slot; never republish stale harvested data as Ready.
             a->clear();
             a->header.status = octulip::core::BankState::Uninitialized;
-            neighbor_tulip.states[j].store(0, std::memory_order_release);
+            neighbor_tulip.slots[j].state.store(0, std::memory_order_release);
             return true;
         }
     }
@@ -386,49 +681,151 @@ bool try_swap_with_neighbor(uint8_t pool_id, Tulip& tulip, int petal_idx) noexce
 // Multi-harvester callers sharing the same pool_id MUST use release_harvest_slot(pool_id, bank).
 bool release_harvest_slot(uint8_t pool_id) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT) return false;
-    if (bridge_lease_count_[pool_id].load(std::memory_order_acquire) > 0) {
+    Tulip& tulip = tulips_[pool_id];
+    if (tulip.bridge_leases.load(std::memory_order_acquire) > 0) {
         return false;
     }
-    Tulip& tulip = tulips_[pool_id];
 
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    int matched_petal = -1;
+    std::int32_t swap_pool = -1;
+    std::int32_t swap_petal = -1;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        if (tulip.bridge_leases.load(std::memory_order_acquire) > 0) {
+            return false;
+        }
+        for (int i = 0; i < 3; ++i) {
+            if (tulip.slots[i].state.load(std::memory_order_relaxed) != 5u) continue;
+            uint32_t expected = 5;
+            if (tulip.slots[i].state.compare_exchange_strong(
+                    expected, 6, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                matched_petal = i;
+                lock_neighbor_for_swap_locked(pool_id, tulip, i, swap_pool, swap_petal);
+                rec.emit_supervisor_locked(
+                    "BeginHarvestSwap",
+                    static_cast<std::int32_t>(pool_id),
+                    matched_petal,
+                    0u,
+                    swap_pool,
+                    swap_petal,
+                    6u,
+                    tulip.bridge_leases.load(std::memory_order_relaxed));
+                break;
+            }
+        }
+    }
+    if (matched_petal < 0) return false;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        finish_swap_and_clear_locked(tulip, matched_petal, swap_pool, swap_petal);
+        tulip.slots[matched_petal].state.store(0, std::memory_order_release);
+        rec.emit_supervisor_locked(
+            "CompleteHarvestRelease",
+            static_cast<std::int32_t>(pool_id),
+            matched_petal,
+            0u,
+            swap_pool,
+            swap_petal,
+            0u,
+            tulip.bridge_leases.load(std::memory_order_relaxed));
+    }
+    return true;
+#else
     for (int i = 0; i < 3; ++i) {
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != 5u) continue;
         uint32_t expected = 5;
-        if (tulip.states[i].compare_exchange_strong(expected, 6)) {
+        if (tulip.slots[i].state.compare_exchange_strong(
+                expected, 6, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             (void)try_swap_with_neighbor(pool_id, tulip, i);
-            if (auto* p = tulip.petals[i].load(std::memory_order_acquire)) {
+            if (auto* p = tulip.slots[i].bank.load(std::memory_order_acquire)) {
                 p->clear();
                 p->header.status = octulip::core::BankState::Uninitialized;
             }
-            tulip.states[i].store(0, std::memory_order_release);
+            tulip.slots[i].state.store(0, std::memory_order_release);
             return true;
         }
     }
     return false;
+#endif
 }
 
 // Ownership-safe multi-harvester release: releases only the slot matching `bank`.
 bool release_harvest_slot(uint8_t pool_id, const octulip::core::BankPayload* bank) noexcept {
     if (pool_id >= octulip::core::POOL_COUNT || !bank) return false;
-    if (bridge_lease_count_[pool_id].load(std::memory_order_acquire) > 0) {
+    Tulip& tulip = tulips_[pool_id];
+    if (tulip.bridge_leases.load(std::memory_order_acquire) > 0) {
         return false;
     }
-    Tulip& tulip = tulips_[pool_id];
 
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    int matched_petal = -1;
+    std::int32_t swap_pool = -1;
+    std::int32_t swap_petal = -1;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        if (tulip.bridge_leases.load(std::memory_order_acquire) > 0) {
+            return false;
+        }
+        for (int i = 0; i < 3; ++i) {
+            if (tulip.slots[i].bank.load(std::memory_order_acquire) != bank) continue;
+            if (tulip.slots[i].state.load(std::memory_order_relaxed) != 5u) return false;
+            if (uint32_t expected = 5;
+                tulip.slots[i].state.compare_exchange_strong(
+                    expected, 6, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                matched_petal = i;
+                lock_neighbor_for_swap_locked(pool_id, tulip, i, swap_pool, swap_petal);
+                rec.emit_supervisor_locked(
+                    "BeginHarvestSwap",
+                    static_cast<std::int32_t>(pool_id),
+                    matched_petal,
+                    0u,
+                    swap_pool,
+                    swap_petal,
+                    6u,
+                    tulip.bridge_leases.load(std::memory_order_relaxed));
+                break;
+            }
+            return false;
+        }
+    }
+    if (matched_petal < 0) return false;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        finish_swap_and_clear_locked(tulip, matched_petal, swap_pool, swap_petal);
+        tulip.slots[matched_petal].state.store(0, std::memory_order_release);
+        rec.emit_supervisor_locked(
+            "CompleteHarvestRelease",
+            static_cast<std::int32_t>(pool_id),
+            matched_petal,
+            0u,
+            swap_pool,
+            swap_petal,
+            0u,
+            tulip.bridge_leases.load(std::memory_order_relaxed));
+    }
+    return true;
+#else
     for (int i = 0; i < 3; ++i) {
-        if (tulip.petals[i].load(std::memory_order_acquire) != bank) continue;
+        if (tulip.slots[i].bank.load(std::memory_order_acquire) != bank) continue;
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != 5u) return false;
         if (uint32_t expected = 5;
-            tulip.states[i].compare_exchange_strong(expected, 6)) {
+            tulip.slots[i].state.compare_exchange_strong(
+                expected, 6, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             (void)try_swap_with_neighbor(pool_id, tulip, i);
-            if (auto* p = tulip.petals[i].load(std::memory_order_acquire)) {
+            if (auto* p = tulip.slots[i].bank.load(std::memory_order_acquire)) {
                 p->clear();
                 p->header.status = octulip::core::BankState::Uninitialized;
             }
-            tulip.states[i].store(0, std::memory_order_release);
+            tulip.slots[i].state.store(0, std::memory_order_release);
             return true;
         }
         return false;
     }
     return false;
+#endif
 }
 
 // --- SLAB HAVUZ YONETIMI (Thread-Safe per-pool SpinGuard) ---
@@ -479,15 +876,70 @@ void return_slab_slot(uint8_t pool_id, octulip::core::BankPayload* bank) noexcep
 [[nodiscard]] octulip::core::BankPayload* bridge_harvest_acquire_locked(uint8_t local_pool, uint8_t edge_idx) noexcept {
     if (local_pool >= octulip::core::POOL_COUNT) return nullptr;
     const uint32_t owner_tag = static_cast<uint32_t>(edge_idx) + 1u;
-    auto& leases = bridge_lease_count_[local_pool];
-    leases.fetch_add(1, std::memory_order_acq_rel);
     Tulip& tulip = tulips_[local_pool];
+    auto& leases = tulip.bridge_leases;
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        const uint32_t cur_leases = leases.fetch_add(1, std::memory_order_acq_rel) + 1u;
+        rec.emit_supervisor_locked(
+            "BridgeAcquirePreInc",
+            static_cast<std::int32_t>(local_pool),
+            -1,
+            owner_tag,
+            -1,
+            -1,
+            0u,
+            cur_leases);
+    }
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        for (int i = 0; i < 3; ++i) {
+            if (tulip.slots[i].state.load(std::memory_order_relaxed) != 4u) continue;
+            uint32_t expected = 4;
+            if (tulip.slots[i].state.compare_exchange_strong(
+                    expected, kStateBridgeLeased, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                tulip.slots[i].lease_owner.store(owner_tag, std::memory_order_release);
+                auto* p = tulip.slots[i].bank.load(std::memory_order_acquire);
+                rec.emit_supervisor_locked(
+                    "BridgeAcquireHit",
+                    static_cast<std::int32_t>(local_pool),
+                    static_cast<std::int32_t>(i),
+                    owner_tag,
+                    -1,
+                    -1,
+                    kStateBridgeLeased,
+                    leases.load(std::memory_order_relaxed));
+                return p;
+            }
+        }
+        uint32_t cur = leases.load(std::memory_order_acquire);
+        while (cur > 0 && !leases.compare_exchange_weak(
+                cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            // Retry CAS until pre-incremented lease count is rolled back.
+        }
+        const uint32_t after_leases = (cur > 0) ? (cur - 1u) : 0u;
+        rec.emit_supervisor_locked(
+            "BridgeAcquireMiss",
+            static_cast<std::int32_t>(local_pool),
+            -1,
+            owner_tag,
+            -1,
+            -1,
+            0u,
+            after_leases);
+    }
+    return nullptr;
+#else
+    leases.fetch_add(1, std::memory_order_acq_rel);
     for (int i = 0; i < 3; ++i) {
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != 4u) continue;
         uint32_t expected = 4;
-        if (tulip.states[i].compare_exchange_strong(
-                expected, kStateBridgeLeased, std::memory_order_acq_rel)) {
-            petal_leases_[local_pool][i].store(owner_tag, std::memory_order_release);
-            return tulip.petals[i].load(std::memory_order_acquire);
+        if (tulip.slots[i].state.compare_exchange_strong(
+                expected, kStateBridgeLeased, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            tulip.slots[i].lease_owner.store(owner_tag, std::memory_order_release);
+            return tulip.slots[i].bank.load(std::memory_order_acquire);
         }
     }
     uint32_t cur = leases.load(std::memory_order_acquire);
@@ -496,6 +948,7 @@ void return_slab_slot(uint8_t pool_id, octulip::core::BankPayload* bank) noexcep
         // Retry CAS until pre-incremented lease count is rolled back.
     }
     return nullptr;
+#endif
 }
 void bridge_harvest_release(uint8_t local_pool, uint8_t edge_idx, uint64_t target_epoch) noexcept {
     (void)edge_idx; (void)target_epoch; release_harvest_slot(local_pool);
@@ -505,21 +958,80 @@ void bridge_harvest_release_locked(uint8_t local_pool, uint8_t edge_idx, uint64_
     if (local_pool >= octulip::core::POOL_COUNT) return;
     const uint32_t owner_tag = static_cast<uint32_t>(edge_idx) + 1u;
     Tulip& tulip = tulips_[local_pool];
+#if OCTULIP_ENABLE_TLA_TRACE
+    auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+    int matched_petal = -1;
+    std::int32_t swap_pool = -1;
+    std::int32_t swap_petal = -1;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        for (int i = 0; i < 3; ++i) {
+            if (tulip.slots[i].lease_owner.load(std::memory_order_acquire) != owner_tag) {
+                continue;
+            }
+            if (tulip.slots[i].state.load(std::memory_order_relaxed) != kStateBridgeLeased) {
+                continue;
+            }
+            uint32_t expected = kStateBridgeLeased;
+            if (tulip.slots[i].state.compare_exchange_strong(
+                    expected, 6, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                matched_petal = i;
+                lock_neighbor_for_swap_locked(local_pool, tulip, i, swap_pool, swap_petal);
+                rec.emit_supervisor_locked(
+                    "BridgeReleaseBegin",
+                    static_cast<std::int32_t>(local_pool),
+                    matched_petal,
+                    owner_tag,
+                    swap_pool,
+                    swap_petal,
+                    6u,
+                    tulip.bridge_leases.load(std::memory_order_relaxed));
+                break;
+            }
+        }
+    }
+    if (matched_petal < 0) return;
+    {
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+        finish_swap_and_clear_locked(tulip, matched_petal, swap_pool, swap_petal);
+        tulip.slots[matched_petal].lease_owner.store(0, std::memory_order_release);
+        tulip.slots[matched_petal].state.store(0, std::memory_order_release);
+        auto& leases = tulip.bridge_leases;
+        uint32_t cur = leases.load(std::memory_order_acquire);
+        while (cur > 0 && !leases.compare_exchange_weak(
+                cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            // Retry CAS until lease count is decremented or reaches zero.
+        }
+        const uint32_t after_leases = (cur > 0) ? (cur - 1u) : 0u;
+        rec.emit_supervisor_locked(
+            "BridgeReleaseEnd",
+            static_cast<std::int32_t>(local_pool),
+            matched_petal,
+            owner_tag,
+            swap_pool,
+            swap_petal,
+            0u,
+            after_leases);
+    }
+#else
     for (int i = 0; i < 3; ++i) {
-        if (petal_leases_[local_pool][i].load(std::memory_order_acquire) != owner_tag) {
+        if (tulip.slots[i].lease_owner.load(std::memory_order_acquire) != owner_tag) {
+            continue;
+        }
+        if (tulip.slots[i].state.load(std::memory_order_relaxed) != kStateBridgeLeased) {
             continue;
         }
         uint32_t expected = kStateBridgeLeased;
-        if (tulip.states[i].compare_exchange_strong(
-                expected, 6, std::memory_order_acq_rel)) {
+        if (tulip.slots[i].state.compare_exchange_strong(
+                expected, 6, std::memory_order_acq_rel, std::memory_order_relaxed)) {
             (void)try_swap_with_neighbor(local_pool, tulip, i);
-            if (auto* p = tulip.petals[i].load(std::memory_order_acquire)) {
+            if (auto* p = tulip.slots[i].bank.load(std::memory_order_acquire)) {
                 p->clear();
                 p->header.status = octulip::core::BankState::Uninitialized;
             }
-            petal_leases_[local_pool][i].store(0, std::memory_order_release);
-            tulip.states[i].store(0, std::memory_order_release);
-            auto& leases = bridge_lease_count_[local_pool];
+            tulip.slots[i].lease_owner.store(0, std::memory_order_release);
+            tulip.slots[i].state.store(0, std::memory_order_release);
+            auto& leases = tulip.bridge_leases;
             uint32_t cur = leases.load(std::memory_order_acquire);
             while (cur > 0 && !leases.compare_exchange_weak(
                     cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
@@ -528,13 +1040,14 @@ void bridge_harvest_release_locked(uint8_t local_pool, uint8_t edge_idx, uint64_
             return;
         }
     }
+#endif
 }
     [[nodiscard]] uint64_t get_feed_epoch(uint8_t pool_id) const noexcept {
         if (pool_id >= octulip::core::POOL_COUNT) return 0;
         const Tulip& tulip = tulips_[pool_id];
         uint64_t count = 0;
         for (int i = 0; i < 3; ++i) {
-            const uint32_t s = tulip.states[i].load(std::memory_order_acquire);
+            const uint32_t s = tulip.slots[i].state.load(std::memory_order_acquire);
             if (s >= 2) ++count;
         }
         return count;

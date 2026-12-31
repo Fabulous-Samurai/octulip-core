@@ -28,7 +28,9 @@ telemetry_data/
 *.tla.bak
 specs/states/
 specs/*_TTrace_*.bin
-specs/tla2tools.jar
+specs/tla2tools*.jar
+specs/CommunityModules-deps.jar
+*.ndjson
 *.st
 
 # Profilers, scanners & local IDE caches

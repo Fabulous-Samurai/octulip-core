@@ -279,6 +279,40 @@ jobs:
           fi
           echo "=== TLC2 ALL MODELS VERIFIED (6 PASS + 1 NEGATIVE CONTROL CAUGHT) ==="
 
+  tla-trace-validation:
+    name: TLA+ Runtime Trace Validation (TLC2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install minimal toolchain & Java runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build default-jre-headless curl
+          java -version
+
+      - name: Cache tla2tools-v1.8.0.jar (v1.8.0)
+        uses: actions/cache@v4
+        with:
+          path: specs/tla2tools-v1.8.0.jar
+          key: tla2tools-v1.8.0-31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c
+
+      - name: Cache CommunityModules-deps.jar (202612160103)
+        uses: actions/cache@v4
+        with:
+          path: specs/CommunityModules-deps.jar
+          key: community-modules-202612160103-60d010f11a2711cd9848d52add7cee0493e235e6b67f00b078c594626cf48eb8
+
+      - name: Run TLA+ NDJSON trace validation gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash specs/validate_traces.sh
+
   lean4-proofs:
     name: Lean 4 Machine-Checked Core Proofs
     runs-on: ubuntu-latest

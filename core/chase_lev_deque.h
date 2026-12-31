@@ -1,6 +1,7 @@
 #pragma once
 
 #include "task.h"
+#include "../include/telemetry/tla_trace.hpp"
 #include <atomic>
 #include <bit>
 #include <memory>
@@ -9,6 +10,9 @@
 #include <cstddef>
 #include <cstdlib>
 #include <stdexcept>
+#if OCTULIP_ENABLE_TLA_TRACE
+#include <mutex>
+#endif
 
 namespace octulip::core {
 
@@ -74,75 +78,172 @@ public:
 
     // Owner push (LIFO tarafı). Yalnızca sahibi çağırır (single producer).
     bool push(const OctulipTask& task) noexcept {
+#if OCTULIP_ENABLE_TLA_TRACE
+        auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+        std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+#endif
         int64_t b = bottom_.load(std::memory_order_relaxed);
 
         // Kapasite kontrolü (signed ile güvenli)
-        if (int64_t t = top_.load(std::memory_order_acquire); b - t >= static_cast<int64_t>(buffer_mask_ + 1)) {
+        int64_t t = top_.load(std::memory_order_acquire);
+        if (b - t >= static_cast<int64_t>(buffer_mask_ + 1)) {
             return false;
         }
 
         buffer_[b & buffer_mask_].store_relaxed(task);
         bottom_.store(b + 1, std::memory_order_release);
+#if OCTULIP_ENABLE_TLA_TRACE
+        rec.emit_chase_lev_locked(
+            "Push", true, 0u, static_cast<std::uint64_t>(task.task_id),
+            b, 0, true, t, b + 1);
+#endif
         return true;
     }
 
     // Owner pop (LIFO). Yalnızca sahibi çağırır (single consumer).
     bool pop(OctulipTask& task) noexcept {
-        int64_t b = bottom_.load(std::memory_order_relaxed) - 1;
-        // Release preserves C++20/RC11 release-sequence semantics (P0982R1) so
-        // steal()'s bottom_.load(acquire) still synchronizes-with prior push() writes.
-        bottom_.store(b, std::memory_order_release);
+        int64_t b = 0;
+        {
+#if OCTULIP_ENABLE_TLA_TRACE
+            auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+            std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+#endif
+            b = bottom_.load(std::memory_order_relaxed) - 1;
+            // Release preserves C++20/RC11 release-sequence semantics (P0982R1) so
+            // steal()'s bottom_.load(acquire) still synchronizes-with prior push() writes.
+            bottom_.store(b, std::memory_order_release);
 
-        // Owner'ın bottom decrement'i ile thief'in top CAS'ini serialleştir.
-        std::atomic_thread_fence(std::memory_order_seq_cst);
-
-        int64_t t = top_.load(std::memory_order_acquire);
-
-        if (t > b) {
-            // Deque boştu (veya thief az önce son elemanı aldı).
-            // Orijinal bottom değerini geri yükle: b + 1.
-            bottom_.store(b + 1, std::memory_order_relaxed);
-            return false;
+            // Owner'ın bottom decrement'i ile thief'in top CAS'ini serialleştir.
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+#if OCTULIP_ENABLE_TLA_TRACE
+            rec.emit_chase_lev_locked(
+                "OwnerPopDecBottom", true, 0u, 0u,
+                b, 0, false, top_.load(std::memory_order_relaxed), b);
+#endif
         }
 
-        task = buffer_[b & buffer_mask_].load_relaxed();
+        int64_t t = 0;
+        {
+#if OCTULIP_ENABLE_TLA_TRACE
+            auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+            std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+#endif
+            t = top_.load(std::memory_order_acquire);
+#if OCTULIP_ENABLE_TLA_TRACE
+            rec.emit_chase_lev_locked(
+                "OwnerPopReadTop", true, 0u, 0u,
+                b, t, false, t, bottom_.load(std::memory_order_relaxed));
+#endif
+        }
 
-        if (t == b) {
-            // Son eleman: thief ile yarış.
-            if (!top_.compare_exchange_strong(t, t + 1,
-                                              std::memory_order_seq_cst,
-                                              std::memory_order_relaxed)) {
-                // Thief kazandı. DİKKAT: başarısız CAS, t'yi GÜNCEL top ile
-                // üzerine yazdı! Asla t+1 yazma (fantom üretir).
-                // b + 1 = CAS öncesi orijinal bottom.
+        {
+#if OCTULIP_ENABLE_TLA_TRACE
+            auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+            std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+#endif
+            if (t > b) {
+                // Deque boştu (veya thief az önce son elemanı aldı).
+                // Orijinal bottom değerini geri yükle: b + 1.
                 bottom_.store(b + 1, std::memory_order_relaxed);
+#if OCTULIP_ENABLE_TLA_TRACE
+                rec.emit_chase_lev_locked(
+                    "OwnerPopResolve", true, 0u, 0u,
+                    b, t, false, top_.load(std::memory_order_relaxed), b + 1);
+#endif
                 return false;
             }
-            bottom_.store(b + 1, std::memory_order_relaxed);
+
+            task = buffer_[b & buffer_mask_].load_relaxed();
+
+            if (t == b) {
+                // Son eleman: thief ile yarış.
+#if OCTULIP_ENABLE_TLA_TRACE
+                const int64_t read_t = t;
+#endif
+                const bool cas_ok = top_.compare_exchange_strong(
+                    t, t + 1, std::memory_order_seq_cst, std::memory_order_relaxed);
+                // DİKKAT: başarısız CAS, t'yi GÜNCEL top ile üzerine yazdı!
+                // Asla t+1 yazma (fantom üretir). b + 1 = CAS öncesi orijinal bottom.
+                bottom_.store(b + 1, std::memory_order_relaxed);
+#if OCTULIP_ENABLE_TLA_TRACE
+                rec.emit_chase_lev_locked(
+                    "OwnerPopResolve", true, 0u,
+                    cas_ok ? static_cast<std::uint64_t>(task.task_id) : 0u,
+                    b, read_t, cas_ok, top_.load(std::memory_order_relaxed), b + 1);
+#endif
+                return cas_ok;
+            }
+
+#if OCTULIP_ENABLE_TLA_TRACE
+            rec.emit_chase_lev_locked(
+                "OwnerPopResolve", true, 0u, static_cast<std::uint64_t>(task.task_id),
+                b, t, true, top_.load(std::memory_order_relaxed), b);
+#endif
+            return true;
         }
-        return true;
     }
 
     // Thief steal (FIFO tarafı). Birden fazla thief aynı anda çağırabilir.
     // Kazananı top CAS belirler: her eleman için TAM BİR kazanan olur.
     bool steal(OctulipTask& task) noexcept {
-        int64_t t = top_.load(std::memory_order_acquire);
-        // Required on weak memory models (ARM64) per Le et al., PPoPP 2013.
-        std::atomic_thread_fence(std::memory_order_seq_cst);
-
-        if (int64_t b = bottom_.load(std::memory_order_acquire); t >= b) {
-            return false;
+#if OCTULIP_ENABLE_TLA_TRACE
+        const std::uint32_t actor_id = octulip::telemetry::get_tla_trace_actor_id();
+#endif
+        int64_t t = 0;
+        {
+#if OCTULIP_ENABLE_TLA_TRACE
+            auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+            std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+#endif
+            t = top_.load(std::memory_order_acquire);
+            // Required on weak memory models (ARM64) per Le et al., PPoPP 2013.
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+#if OCTULIP_ENABLE_TLA_TRACE
+            rec.emit_chase_lev_locked(
+                "StealReadTop", false, actor_id, 0u,
+                0, t, false, t, bottom_.load(std::memory_order_relaxed));
+#endif
         }
 
-        task = buffer_[t & buffer_mask_].load_relaxed();
-
-        if (!top_.compare_exchange_strong(t, t + 1,
-                                          std::memory_order_seq_cst,
-                                          std::memory_order_relaxed)) {
-            return false; // başka bir thief/owner kazandı
+        {
+#if OCTULIP_ENABLE_TLA_TRACE
+            auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+            std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+#endif
+            const int64_t b = bottom_.load(std::memory_order_acquire);
+            if (t >= b) {
+#if OCTULIP_ENABLE_TLA_TRACE
+                rec.emit_chase_lev_locked(
+                    "StealReadBottom", false, actor_id, 0u,
+                    b, t, false, top_.load(std::memory_order_relaxed), b);
+#endif
+                return false;
+            }
+            task = buffer_[t & buffer_mask_].load_relaxed();
+#if OCTULIP_ENABLE_TLA_TRACE
+            rec.emit_chase_lev_locked(
+                "StealReadBottom", false, actor_id, static_cast<std::uint64_t>(task.task_id),
+                b, t, true, top_.load(std::memory_order_relaxed), b);
+#endif
         }
 
-        return true;
+        {
+#if OCTULIP_ENABLE_TLA_TRACE
+            auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
+            std::lock_guard<std::mutex> trace_lock{rec.mutex()};
+            const int64_t read_t = t;
+#endif
+            const bool cas_ok = top_.compare_exchange_strong(
+                t, t + 1, std::memory_order_seq_cst, std::memory_order_relaxed);
+#if OCTULIP_ENABLE_TLA_TRACE
+            rec.emit_chase_lev_locked(
+                "StealCommit", false, actor_id,
+                cas_ok ? static_cast<std::uint64_t>(task.task_id) : 0u,
+                0, read_t, cas_ok, top_.load(std::memory_order_relaxed),
+                bottom_.load(std::memory_order_relaxed));
+#endif
+            return cas_ok;
+        }
     }
 
     size_t size() const noexcept {

@@ -4,8 +4,16 @@
 #include "include/ipc/shm_seqlock_channel.hpp"
 #include "include/ipc/shm_spsc_channel.hpp"
 #include "protocol/reorder_buffer.hpp"
+#include "storage/async_db_pump.hpp"
 #include "storage/duckdb_telemetry_bridge.hpp"
+#include "storage/record_sink.hpp"
+#if defined(OCTULIP_ENABLE_EXPERIMENTAL_HYBRID_STUB) && OCTULIP_ENABLE_EXPERIMENTAL_HYBRID_STUB && \
+    __has_include("storage/hybrid_engine.hpp")
+#define OCTULIP_HAS_HYBRID_STUB 1
 #include "storage/hybrid_engine.hpp"
+#else
+#define OCTULIP_HAS_HYBRID_STUB 0
+#endif
 
 #include <array>
 #include <atomic>
@@ -14,6 +22,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -414,6 +423,7 @@ TEST(IpcStorageHardening, DuckDbMemoryLimitsVssAndQueries) {
     }
 }
 
+#if OCTULIP_HAS_HYBRID_STUB
 TEST(IpcStorageHardening, HybridEngineIngestQueriesAndContention) {
     octulip::storage::HybridDatabaseEngine engine;
 
@@ -454,6 +464,75 @@ TEST(IpcStorageHardening, HybridEngineIngestQueriesAndContention) {
     }
     for (auto& th : threads) th.join();
     EXPECT_GT(engine.get_writes(), 2u);
+}
+#endif
+
+TEST(IpcStorageHardening, RecordSinkAndAsyncDbPumpDrain) {
+    using octulip::protocol::ReorderBuffer;
+    using octulip::security::SecureCacheCell;
+    using octulip::storage::AsyncDBPump;
+    using octulip::storage::DefaultSqlDispatchSink;
+    using octulip::storage::IRecordSink;
+    using octulip::storage::ISqlSink;
+    using octulip::storage::NullRecordSink;
+
+    struct RecordingSink final : IRecordSink {
+        std::mutex mu{};
+        std::vector<uint32_t> sequences{};
+
+        [[nodiscard]] bool ingest_record(const SecureCacheCell& cell) noexcept override {
+            try {
+                std::scoped_lock lock{mu};
+                sequences.push_back(cell.header.sequence_id);
+                return true;
+            } catch (...) {
+                return false;
+            }
+        }
+    };
+
+    // NullRecordSink accepts cells without side effects.
+    NullRecordSink null_sink;
+    IRecordSink& null_iface{null_sink};
+    SecureCacheCell sample_cell{};
+    sample_cell.header.sequence_id = 7u;
+    EXPECT_TRUE(null_iface.ingest_record(sample_cell));
+
+    // DefaultSqlDispatchSink routes analytical vs point queries deterministically.
+    DefaultSqlDispatchSink sql_sink;
+    ISqlSink& sql_iface{sql_sink};
+    const auto olap{sql_iface.execute_query("SELECT COUNT(*), AVG(x) FROM telemetry GROUP BY pool")};
+    EXPECT_TRUE(olap.routed_to_duckdb);
+    EXPECT_EQ(olap.rows_affected, 50000u);
+    const auto oltp{sql_iface.execute_query("INSERT INTO telemetry VALUES (1)")};
+    EXPECT_FALSE(oltp.routed_to_duckdb);
+    EXPECT_EQ(oltp.rows_affected, 1u);
+    const auto empty_sql{sql_iface.execute_query("")};
+    EXPECT_FALSE(empty_sql.routed_to_duckdb);
+    EXPECT_EQ(empty_sql.rows_affected, 1u);
+
+    // AsyncDBPump drains out-of-order ReorderBuffer<64> arrivals in strict sequence order.
+    RecordingSink sink;
+    auto rb{std::make_unique<ReorderBuffer<64>>()};
+    AsyncDBPump pump{sink, *rb};
+
+    auto make_cell = [](uint32_t seq) {
+        SecureCacheCell cell{};
+        cell.header.sequence_id = seq;
+        return cell;
+    };
+
+    EXPECT_TRUE(rb->receive_packet(make_cell(3u)));
+    EXPECT_TRUE(rb->receive_packet(make_cell(2u)));
+    EXPECT_TRUE(rb->receive_packet(make_cell(5u)));
+    pump.start();
+    EXPECT_TRUE(rb->receive_packet(make_cell(1u)));
+    EXPECT_TRUE(rb->receive_packet(make_cell(4u)));
+    pump.stop();
+
+    const std::vector<uint32_t> expected{1u, 2u, 3u, 4u, 5u};
+    std::scoped_lock lock{sink.mu};
+    EXPECT_EQ(sink.sequences, expected);
 }
 
 TEST(IpcStorageHardening, ReorderBufferUint32MaxLinearBoundAndStaleRace) {

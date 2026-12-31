@@ -12,6 +12,7 @@
 
 #include "include/config.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -28,11 +29,15 @@
 #include <utility>
 #include <vector>
 
-#if __has_include(<duckdb.h>)
-#include <duckdb.h>
-#define OCTULIP_HAS_DUCKDB_C_API 1
-#else
-#define OCTULIP_HAS_DUCKDB_C_API 0
+#ifndef OCTULIP_HAS_DUCKDB_C_API
+  #if __has_include(<duckdb.h>)
+    #include <duckdb.h>
+    #define OCTULIP_HAS_DUCKDB_C_API 1
+  #else
+    #define OCTULIP_HAS_DUCKDB_C_API 0
+  #endif
+#elif OCTULIP_HAS_DUCKDB_C_API
+  #include <duckdb.h>
 #endif
 
 #if defined(_WIN32)
@@ -63,34 +68,50 @@ static_assert(std::is_standard_layout_v<TelemetrySample>, "Standard-layout olmal
 static_assert(std::is_trivially_copyable_v<TelemetrySample>, "Trivially-copyable olmali!");
 
 // SPSC halka tampon: tum indeks erisimleri std::atomic<uint64_t> ile yapilir.
+// Uretici/tuketici yerel onbellekli indeksleri (cached_head_/cached_tail_) ve
+// 64B padding ile cekirdekler arasi MESI ping-pong'u en aza indirir.
 template <typename T>
 class SpscRing {
     static_assert(std::is_trivially_copyable_v<T>, "Ring elemani trivially-copyable olmali!");
+    static constexpr size_t kCacheLine = 64;
+    static constexpr size_t kSlotPadding = (kCacheLine - 1) / sizeof(T) + 1;
+
     public:
     explicit SpscRing(size_t capacity)
-    : mask_(normalize_capacity(capacity) > 0 ? normalize_capacity(capacity) - 1 : 0),
-      slots_(normalize_capacity(capacity)) {}
+    : capacity_(normalize_capacity(capacity)),
+      mask_(capacity_ > 0 ? capacity_ - 1 : 0),
+      slots_(capacity_ > 0 ? capacity_ + 2 * kSlotPadding : 0),
+      data_(capacity_ > 0 ? slots_.data() + kSlotPadding : nullptr) {}
+
+    SpscRing(const SpscRing&)            = delete;
+    SpscRing& operator=(const SpscRing&) = delete;
+    SpscRing(SpscRing&&)                 = delete;
+    SpscRing& operator=(SpscRing&&)      = delete;
 
     bool push(const T& item) noexcept {
         const uint64_t tail = tail_.load(std::memory_order_relaxed);
-        if (const uint64_t head = head_.load(std::memory_order_acquire);
-            tail - head >= slots_.size()) {
-            return false;
+        if (tail - cached_head_ >= capacity_) [[unlikely]] {
+            cached_head_ = head_.load(std::memory_order_acquire);
+            if (tail - cached_head_ >= capacity_) [[unlikely]] {
+                return false;
+            }
         }
 
-        slots_[tail & mask_] = item;
+        data_[tail & mask_] = item;
         tail_.store(tail + 1, std::memory_order_release);
         return true;
     }
 
     bool pop(T& out) noexcept {
         const uint64_t head = head_.load(std::memory_order_relaxed);
-        if (const uint64_t tail = tail_.load(std::memory_order_acquire);
-            head == tail) {
-            return false;
+        if (head == cached_tail_) [[unlikely]] {
+            cached_tail_ = tail_.load(std::memory_order_acquire);
+            if (head == cached_tail_) [[unlikely]] {
+                return false;
+            }
         }
 
-        out = slots_[head & mask_];
+        out = data_[head & mask_];
         head_.store(head + 1, std::memory_order_release);
         return true;
     }
@@ -104,13 +125,19 @@ class SpscRing {
     [[nodiscard]] static size_t normalize_capacity(size_t capacity) noexcept {
         if (capacity == 0) return 0;
         if (capacity > (std::numeric_limits<size_t>::max() >> 1)) return 0;
-        return std::bit_ceil(capacity);
+        const size_t n = std::bit_ceil(capacity);
+        if (n > (std::numeric_limits<size_t>::max() - 2 * kSlotPadding)) return 0;
+        return n;
     }
 
+    alignas(kCacheLine) const size_t capacity_;
     const size_t mask_;
     std::vector<T> slots_;
-    alignas(64) std::atomic<uint64_t> head_{0};
-    alignas(64) std::atomic<uint64_t> tail_{0};
+    T* const data_;
+    alignas(kCacheLine) std::atomic<uint64_t> tail_{0};
+    alignas(kCacheLine) uint64_t cached_head_{0};
+    alignas(kCacheLine) std::atomic<uint64_t> head_{0};
+    alignas(kCacheLine) uint64_t cached_tail_{0};
 };
 
 struct DuckDBBridgeConfig {
