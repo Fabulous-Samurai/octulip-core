@@ -4,6 +4,7 @@
 #include "../include/payload.hpp"
 #include "../include/telemetry/tla_trace.hpp"
 #include "topology_matrix.hpp"
+#include "spsc_tulip_supervisor.hpp"
 #include <vector>
 #include <memory>
 #include <stdexcept>
@@ -1060,5 +1061,29 @@ void bridge_harvest_release_locked(uint8_t local_pool, uint8_t edge_idx, uint64_
         : 0;
 }
 };
+
+// Compile-time supervisor policy:
+//   - SingleOwner (default): RMW-free 0-CAS SpscTulipSupervisor (21-25 ns cycle)
+//   - MultiOwner:            MPMC OctahedralMemorySupervisor (Q3 swap, leases, TLA+ trace)
+enum class SupervisorMode : uint8_t {
+    SingleOwner,
+    MultiOwner
+};
+
+template <SupervisorMode Mode = SupervisorMode::SingleOwner>
+struct OctahedralSupervisorTraits;
+
+template <>
+struct OctahedralSupervisorTraits<SupervisorMode::SingleOwner> {
+    using type = SpscTulipSupervisor;
+};
+
+template <>
+struct OctahedralSupervisorTraits<SupervisorMode::MultiOwner> {
+    using type = OctahedralMemorySupervisor;
+};
+
+template <SupervisorMode Mode = SupervisorMode::SingleOwner>
+using OctahedralSupervisor = typename OctahedralSupervisorTraits<Mode>::type;
 
 } // namespace octulip::supervisor

@@ -77,3 +77,12 @@ target_link_libraries(bench_seqlock PRIVATE
     hdr_histogram_static
     octulip_microbench_flags
 )
+
+# Benchmark 3: OctahedralMemorySupervisor (7-CAS MPMC) vs SpscTulipSupervisor (0-CAS RMW-Free)
+add_executable(bench_tulip_mpmc_vs_rmw_free bench_tulip_mpmc_vs_rmw_free.cpp)
+target_include_directories(bench_tulip_mpmc_vs_rmw_free SYSTEM PRIVATE "${hdr_histogram_SOURCE_DIR}/include")
+target_link_libraries(bench_tulip_mpmc_vs_rmw_free PRIVATE
+    octulip_core
+    hdr_histogram_static
+    octulip_microbench_flags
+)

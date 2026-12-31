@@ -811,6 +811,10 @@ if(BUILD_TESTING AND GTest_FOUND)
     octulip_test(MilestoneAcceptance tests/test_milestone_acceptance.cpp)
   endif()
 
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_spsc_tulip_supervisor.cpp")
+    octulip_test(SpscTulipSupervisor tests/test_spsc_tulip_supervisor.cpp)
+  endif()
+
   if(OCTULIP_ENABLE_LICENSING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_license_lifecycle.cpp")
     octulip_test(LicenseLifecycle tests/test_license_lifecycle.cpp)
     target_compile_definitions(test_LicenseLifecycle PRIVATE OCTULIP_ENABLE_KEYGEN=1)
@@ -944,7 +948,7 @@ if(BUILD_TESTING AND GTest_FOUND)
       WsMinimalHardening IpcStorageHardening CoreSupervisorHardening HardenedCodecFallback
       sprint1_verification sprint2_supervisor_tests
       Sprint7Ecs Sprint8SecureCell Sprint9Reorder
-      OctulipCore HybridStorage MilestoneAcceptance)
+      OctulipCore HybridStorage MilestoneAcceptance SpscTulipSupervisor)
     if(TEST ${_fast_t})
       set_tests_properties(${_fast_t} PROPERTIES LABELS "fast")
     endif()

@@ -8,6 +8,7 @@ on:
       - "include/telemetry/seqlock.hpp"
       - "core/chase_lev_deque.h"
       - "storage/duckdb_telemetry_bridge.hpp"
+      - "supervisor/spsc_tulip_supervisor.hpp"
       - ".github/workflows/genmc.yml"
   pull_request:
     paths:
@@ -15,6 +16,7 @@ on:
       - "include/telemetry/seqlock.hpp"
       - "core/chase_lev_deque.h"
       - "storage/duckdb_telemetry_bridge.hpp"
+      - "supervisor/spsc_tulip_supervisor.hpp"
       - ".github/workflows/genmc.yml"
 
 permissions:
@@ -68,4 +70,6 @@ jobs:
           genmc -rc11 -- verify/genmc_spsc.cpp
           echo "=== GenMC [RC11]: verify/genmc_chase_lev.cpp ==="
           genmc -rc11 -- verify/genmc_chase_lev.cpp
+          echo "=== GenMC [RC11]: verify/genmc_spsc_tulip.cpp ==="
+          genmc -rc11 -- verify/genmc_spsc_tulip.cpp
           echo "=== GENMC RC11 VERIFICATION PASSED ==="

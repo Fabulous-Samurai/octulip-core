@@ -21,8 +21,9 @@ class EpochGuard {
     }
 
     public:
+    template <typename Supervisor>
     [[nodiscard]] static core::BankPayload* acquire_feed_lossless(
-        OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
+        Supervisor& supervisor, uint8_t pool_id) noexcept
     {
         if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
         uint32_t pauses = 1;
@@ -32,8 +33,9 @@ class EpochGuard {
         }
     }
 
+    template <typename Supervisor>
     [[nodiscard]] static core::BankPayload* acquire_grain_lossless(
-        OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
+        Supervisor& supervisor, uint8_t pool_id) noexcept
     {
         if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
         uint32_t pauses = 1;
@@ -43,8 +45,9 @@ class EpochGuard {
         }
     }
 
+    template <typename Supervisor>
     [[nodiscard]] static core::BankPayload* acquire_harvest_lossless(
-        OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
+        Supervisor& supervisor, uint8_t pool_id) noexcept
     {
         if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
         uint32_t pauses = 1;
@@ -54,8 +57,9 @@ class EpochGuard {
         }
     }
 
+    template <typename Supervisor>
     static void release_harvest_lossless(
-        OctahedralMemorySupervisor& supervisor, uint8_t pool_id) noexcept
+        Supervisor& supervisor, uint8_t pool_id) noexcept
     {
         if (pool_id >= octulip::core::POOL_COUNT) return;
         uint32_t pauses = 1;
@@ -64,8 +68,9 @@ class EpochGuard {
         }
     }
 
+    template <typename Supervisor>
     static void release_harvest_lossless(
-        OctahedralMemorySupervisor& supervisor, uint8_t pool_id, const core::BankPayload* bank) noexcept
+        Supervisor& supervisor, uint8_t pool_id, const core::BankPayload* bank) noexcept
     {
         if (pool_id >= octulip::core::POOL_COUNT || !bank) return;
         uint32_t pauses = 1;

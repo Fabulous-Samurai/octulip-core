@@ -21,15 +21,16 @@ struct EngineConfig {
     bool enable_crash_protection{true};
 };
 
-class Engine {
+template <supervisor::SupervisorMode Mode>
+class BasicEngine {
 private:
-    supervisor::OctahedralMemorySupervisor supervisor_;
+    supervisor::OctahedralSupervisor<Mode> supervisor_;
     bool is_initialized_{false};
 
 public:
-    Engine() = default;
+    BasicEngine() = default;
 
-    ~Engine() noexcept = default;
+    ~BasicEngine() noexcept = default;
 
     [[nodiscard]] bool init(const EngineConfig& cfg = {}) noexcept {
         if (cfg.enable_crash_protection) {
@@ -117,7 +118,8 @@ public:
     }
 
     // --- 3. KOMŞULUK VE LAGRANGE KÖPRÜSÜ (TOPOLOJİK TAKAS) ---
-    [[nodiscard]] std::span<const std::byte> acquire_neighbor_view(uint8_t local_pool, uint8_t edge_idx) noexcept {
+    [[nodiscard]] std::span<const std::byte> acquire_neighbor_view(uint8_t local_pool, uint8_t edge_idx) noexcept
+    requires (Mode == supervisor::SupervisorMode::MultiOwner) {
         if (!is_initialized_) return {};
         assert(is_initialized_);
         const auto* bridge_bank = supervisor_.bridge_harvest_acquire_locked(local_pool, edge_idx);
@@ -129,7 +131,8 @@ public:
         return {reinterpret_cast<const std::byte*>(bridge_bank->data), size};
     }
 
-    void release_neighbor_view(uint8_t local_pool, uint8_t edge_idx, uint64_t target_epoch) noexcept {
+    void release_neighbor_view(uint8_t local_pool, uint8_t edge_idx, uint64_t target_epoch) noexcept
+    requires (Mode == supervisor::SupervisorMode::MultiOwner) {
         if (!is_initialized_) return;
         assert(is_initialized_);
         supervisor_.bridge_harvest_release_locked(local_pool, edge_idx, target_epoch);
@@ -148,9 +151,14 @@ public:
         supervisor::EpochGuard::release_harvest_lossless(supervisor_, pool_id, bank);
     }
 
-    [[nodiscard]] supervisor::OctahedralMemorySupervisor& raw_supervisor() noexcept {
+    [[nodiscard]] supervisor::OctahedralSupervisor<Mode>& raw_supervisor() noexcept {
         return supervisor_;
     }
 };
+
+// Backwards-compatible MPMC/Q3 engine (OctahedralMemorySupervisor)
+using Engine = BasicEngine<supervisor::SupervisorMode::MultiOwner>;
+// Zero-CAS RMW-free single-owner-per-stage engine (OctahedralSupervisor<>)
+using FastEngine = BasicEngine<supervisor::SupervisorMode::SingleOwner>;
 
 } // namespace octulip
