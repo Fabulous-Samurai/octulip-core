@@ -5,6 +5,7 @@
 // ============================================================================
 
 #include "include/telemetry/arrow_c_data.hpp"
+#include "include/version.hpp"
 #include "storage/duckdb_telemetry_bridge.hpp"
 
 #include <gtest/gtest.h>
@@ -43,6 +44,24 @@ TelemetrySample make_storage_sample(uint64_t i) noexcept {
 }
 
 } // namespace
+
+TEST(VersionContract, CentralVersionAndAbiIntrospection) {
+  static_assert(OCTULIP_VERSION_AT_LEAST(2, 6, 0));
+  static_assert(!OCTULIP_VERSION_AT_LEAST(2, 7, 0));
+  static_assert(octulip::kVersion.at_least(2, 6, 0));
+  static_assert(!octulip::kVersion.at_least(2, 6, 1));
+  static_assert(octulip::kVersion > octulip::Version{2, 4, 2});
+  static_assert(octulip::kVersion < octulip::Version{3, 0, 0});
+  static_assert(octulip::kAbiVersion == 206);
+  static_assert(octulip::kTelemetryAbiBytes == sizeof(OctulipTelemetrySnapshot));
+  static_assert(octulip::kFlightSampleBytes ==
+                sizeof(octulip::ext::flight::TelemetrySample));
+
+  EXPECT_EQ(octulip::kVersionView, "2.6.0");
+  EXPECT_EQ(octulip::kVersion.encoded(), 20600);
+  EXPECT_TRUE(octulip::kBuildFeatures.flight_telemetry);
+  EXPECT_TRUE(octulip::kBuildFeatures.arrow_c_data);
+}
 
 TEST(ArrowCDataInterface, StorageSampleSchemaAndZeroLeakRelease) {
   arrow::ScopedArrowSchema schema;

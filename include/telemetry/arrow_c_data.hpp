@@ -34,9 +34,11 @@
 
 extern "C" {
 
-#define ARROW_FLAG_DICTIONARY_ORDERED 1
-#define ARROW_FLAG_NULLABLE 2
-#define ARROW_FLAG_MAP_KEYS_SORTED 4
+enum : int64_t {
+  ARROW_FLAG_DICTIONARY_ORDERED = 1,
+  ARROW_FLAG_NULLABLE = 2,
+  ARROW_FLAG_MAP_KEYS_SORTED = 4,
+};
 
 struct ArrowSchema {
   // Array type description
@@ -110,14 +112,14 @@ template <std::size_t N> void release_struct_schema(ArrowSchema *schema) noexcep
   if (!schema || !schema->release) {
     return;
   }
-  auto *storage = static_cast<StructSchemaStorage<N> *>(schema->private_data);
-  if (storage) {
+  const std::unique_ptr<StructSchemaStorage<N>> owned(
+      static_cast<StructSchemaStorage<N> *>(schema->private_data));
+  if (owned) {
     for (std::size_t i = 0; i < N; ++i) {
-      if (storage->children[i].release) {
-        storage->children[i].release(&storage->children[i]);
+      if (owned->children[i].release) {
+        owned->children[i].release(&owned->children[i]);
       }
     }
-    delete storage;
   }
   schema->children = nullptr;
   schema->n_children = 0;
@@ -132,33 +134,35 @@ template <std::size_t N>
     return false;
   }
   *out = ArrowSchema{};
-  auto *storage = new (std::nothrow) StructSchemaStorage<N>{};
-  if (!storage) {
+  try {
+    auto storage = std::make_unique<StructSchemaStorage<N>>();
+    for (std::size_t i = 0; i < N; ++i) {
+      ArrowSchema &child = storage->children[i];
+      child.format = specs[i].format;
+      child.name = specs[i].name;
+      child.metadata = nullptr;
+      child.flags = 0; // non-nullable
+      child.n_children = 0;
+      child.children = nullptr;
+      child.dictionary = nullptr;
+      child.release = &noop_schema_release;
+      child.private_data = nullptr;
+      storage->child_ptrs[i] = &child;
+    }
+    out->format = "+s";
+    out->name = "";
+    out->metadata = nullptr;
+    out->flags = 0;
+    out->n_children = static_cast<int64_t>(N);
+    out->children = storage->child_ptrs.data();
+    out->dictionary = nullptr;
+    out->release = &release_struct_schema<N>;
+    out->private_data = storage.release();
+    return true;
+  } catch (...) {
+    *out = ArrowSchema{};
     return false;
   }
-  for (std::size_t i = 0; i < N; ++i) {
-    ArrowSchema &child = storage->children[i];
-    child.format = specs[i].format;
-    child.name = specs[i].name;
-    child.metadata = nullptr;
-    child.flags = 0; // non-nullable
-    child.n_children = 0;
-    child.children = nullptr;
-    child.dictionary = nullptr;
-    child.release = &noop_schema_release;
-    child.private_data = nullptr;
-    storage->child_ptrs[i] = &child;
-  }
-  out->format = "+s";
-  out->name = "";
-  out->metadata = nullptr;
-  out->flags = 0;
-  out->n_children = static_cast<int64_t>(N);
-  out->children = storage->child_ptrs.data();
-  out->dictionary = nullptr;
-  out->release = &release_struct_schema<N>;
-  out->private_data = storage;
-  return true;
 }
 
 template <typename ColumnsStorage> struct StructArrayStorage {
@@ -175,15 +179,14 @@ void release_struct_array(ArrowArray *array) noexcept {
   if (!array || !array->release) {
     return;
   }
-  auto *storage =
-      static_cast<StructArrayStorage<ColumnsStorage> *>(array->private_data);
-  if (storage) {
+  const std::unique_ptr<StructArrayStorage<ColumnsStorage>> owned(
+      static_cast<StructArrayStorage<ColumnsStorage> *>(array->private_data));
+  if (owned) {
     for (std::size_t i = 0; i < ColumnsStorage::kCols; ++i) {
-      if (storage->children[i].release) {
-        storage->children[i].release(&storage->children[i]);
+      if (owned->children[i].release) {
+        owned->children[i].release(&owned->children[i]);
       }
     }
-    delete storage;
   }
   array->buffers = nullptr;
   array->children = nullptr;
@@ -193,12 +196,12 @@ void release_struct_array(ArrowArray *array) noexcept {
   array->release = nullptr;
 }
 
-template <typename ColumnsStorage>
+template <typename ColumnsStorage, typename Elem>
 void init_primitive_child(StructArrayStorage<ColumnsStorage> &storage,
                           std::size_t idx, int64_t length,
-                          const void *data_ptr) noexcept {
+                          const Elem *data_ptr) noexcept {
   storage.child_buffers[idx][0] = nullptr; // non-nullable validity bitmap
-  storage.child_buffers[idx][1] = data_ptr;
+  storage.child_buffers[idx][1] = static_cast<const void *>(data_ptr);
   ArrowArray &child = storage.children[idx];
   child.length = length;
   child.null_count = 0;

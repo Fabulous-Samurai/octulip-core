@@ -1,0 +1,17 @@
+# Octulip Repository Ownership (GitHub Pro Ruleset / Branch Protection)
+* @Fabulous-Samurai
+
+# Critical Lock-Free, ABI & Telemetry Paths
+/include/version.hpp @Fabulous-Samurai
+/include/telemetry/ @Fabulous-Samurai
+/include/flight_telemetry/ @Fabulous-Samurai
+/supervisor/ @Fabulous-Samurai
+/core/ @Fabulous-Samurai
+/protocol/ @Fabulous-Samurai
+/storage/ @Fabulous-Samurai
+
+# CI/CD, Formal Verification & Packaging
+/.github/workflows/ @Fabulous-Samurai
+/verify/ @Fabulous-Samurai
+/specs/ @Fabulous-Samurai
+/packaging/ @Fabulous-Samurai
