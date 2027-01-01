@@ -1,0 +1,221 @@
+@import "tailwindcss";
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+@import "@fontsource/ibm-plex-mono/600.css";
+@import "uplot/dist/uPlot.min.css";
+
+:root,
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #0b0e12;
+  --bg-surface: #101419;
+  --bg-panel: #141920;
+  --bg-elevated: #1b222c;
+  --bg-hover: #202834;
+  --border: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.28);
+
+  --ink: #e6ebf1;
+  --ink-soft: #aeb8c4;
+  --ink-muted: #8894a3;
+
+  --signal-ok: #2ec486;
+  --signal-ok-soft: rgba(46, 196, 134, 0.14);
+  --on-accent: #0b0e12;
+  --signal-info: #62a8d6;
+  --signal-info-soft: rgba(98, 168, 214, 0.14);
+  --signal-warn: #dfb33a;
+  --signal-warn-soft: rgba(223, 179, 58, 0.14);
+  --signal-serious: #d9964f;
+  --signal-serious-soft: rgba(217, 150, 79, 0.14);
+  --signal-crit: #ea6262;
+  --signal-crit-soft: rgba(234, 98, 98, 0.15);
+
+  --trace-oct: var(--signal-ok);
+  --trace-ghost: var(--signal-serious);
+  --grid-line: rgba(148, 163, 184, 0.09);
+  --grid-axis: rgba(148, 163, 184, 0.28);
+  --panel-backdrop: rgba(16, 20, 25, 0.86);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #f2f4f7;
+  --bg-surface: #ffffff;
+  --bg-panel: #ffffff;
+  --bg-elevated: #eceff3;
+  --bg-hover: #e4e8ee;
+  --border: #dce1e7;
+  --border-strong: #bcc5d0;
+
+  --ink: #111827;
+  --ink-soft: #374151;
+  --ink-muted: #5b6472;
+
+  --signal-ok: #15803d;
+  --signal-ok-soft: rgba(21, 128, 61, 0.11);
+  --on-accent: #ffffff;
+  --signal-info: #0f5c8e;
+  --signal-info-soft: rgba(15, 92, 142, 0.11);
+  --signal-warn: #8a5a00;
+  --signal-warn-soft: rgba(138, 90, 0, 0.11);
+  --signal-serious: #b45309;
+  --signal-serious-soft: rgba(180, 83, 9, 0.12);
+  --signal-crit: #b91c1c;
+  --signal-crit-soft: rgba(185, 28, 28, 0.11);
+
+  --trace-oct: var(--signal-ok);
+  --trace-ghost: var(--signal-serious);
+  --grid-line: rgba(17, 24, 39, 0.08);
+  --grid-axis: rgba(17, 24, 39, 0.24);
+  --panel-backdrop: rgba(255, 255, 255, 0.9);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  background-color: var(--bg-canvas);
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--ink);
+  overflow-x: clip;
+}
+
+.font-mono-tech {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--signal-info);
+  outline-offset: 2px;
+}
+
+/* Native CSS Scroll Progress Bar */
+.scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--signal-ok);
+  transform-origin: 0% 50%;
+  transform: scaleX(0);
+  z-index: 60;
+  pointer-events: none;
+}
+
+/* Persistent hairline panel */
+.aero-panel {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.aero-panel-translucent {
+  background: var(--panel-backdrop);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.aero-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 36px;
+  padding: 0.42rem 0.85rem;
+  font-size: 0.82rem;
+  font-weight: 500;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--ink);
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.aero-btn:hover {
+  background: var(--bg-hover);
+}
+
+.aero-btn-primary {
+  background: var(--signal-ok);
+  border-color: var(--signal-ok);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.aero-btn-primary:hover {
+  opacity: 0.92;
+  background: var(--signal-ok);
+}
+
+.aero-btn-active {
+  background: var(--bg-elevated);
+  border-color: var(--signal-ok);
+  color: var(--ink);
+}
+
+.aero-btn-crit {
+  background: var(--signal-crit-soft);
+  border-color: var(--signal-crit);
+  color: var(--signal-crit);
+}
+
+.uplot,
+.uplot .u-wrap {
+  width: 100% !important;
+}
+
+.u-legend {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  padding: 0.6rem 1rem;
+  background: var(--signal-ok);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.skip-link:focus {
+  left: 0.75rem;
+  top: 0.75rem;
+}

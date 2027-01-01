@@ -1,0 +1,413 @@
+{
+  "generatedAt": "2027-01-01T20:57:59.034Z",
+  "version": "2.6.0",
+  "summary": {
+    "leanOpenCoreTheorems": 68,
+    "leanPrivateTheorems": 20,
+    "leanTotalTheorems": 88,
+    "leanOpenCoreModules": 9,
+    "leanTotalModules": 10,
+    "tlaSpecsCount": 7,
+    "genmcDriversCount": 5,
+    "rtsanPathsCount": 7,
+    "rtsanRunId": "53196185083"
+  },
+  "entries": [
+    {
+      "id": "lean-chaselev",
+      "engine": "Lean 4",
+      "name": "ChaseLev",
+      "path": "verify/lean4/OctulipCore/ChaseLev.lean",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 5,
+      "metric": "5 theorems",
+      "sample": [
+        "push_preserves_valid",
+        "steal_preserves_valid",
+        "pop_last_fixed_win_cas",
+        "pop_last_fixed_lose_cas",
+        "pop_last_buggy_phantom_slot"
+      ],
+      "summary": "Machine-checked Lean 4 module (0 sorry, 0 custom axioms)."
+    },
+    {
+      "id": "lean-hardenedcodec",
+      "engine": "Lean 4",
+      "name": "HardenedCodec",
+      "path": "verify/lean4/OctulipCore/HardenedCodec.lean",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 5,
+      "metric": "5 theorems",
+      "sample": [
+        "ctr_block_injective",
+        "fold_tag_sensitive_lo",
+        "fold_tag_sensitive_hi",
+        "flags_encrypted_bit_set",
+        "flags_preserves_upper_metadata"
+      ],
+      "summary": "Machine-checked Lean 4 module (0 sorry, 0 custom axioms)."
+    },
+    {
+      "id": "lean-licensev2",
+      "engine": "Lean 4",
+      "name": "LicenseV2",
+      "path": "verify/lean4/OctulipCore/LicenseV2.lean",
+      "scope": "Private / Commercial",
+      "status": "PASS",
+      "count": 20,
+      "metric": "20 theorems",
+      "sample": [
+        "payload_b64_len_eq_43",
+        "sig_b64_len_eq_86",
+        "expected_token_len_eq_136",
+        "payload_b64_capacity_bits",
+        "sig_b64_capacity_bits",
+        "b64url_rejects_padding_and_std_chars"
+      ],
+      "summary": "Commercial license key structure & Ed25519 verification invariants (outside AGPL-3.0 open-core boundary)."
+    },
+    {
+      "id": "lean-reorderbuffer",
+      "engine": "Lean 4",
+      "name": "ReorderBuffer",
+      "path": "verify/lean4/OctulipCore/ReorderBuffer.lean",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 12,
+      "metric": "12 theorems",
+      "sample": [
+        "receive_rejects_stale",
+        "stale_eviction_clears_slot",
+        "commit_preserves_prefix",
+        "widened_window_u64_no_overflow",
+        "widened_window_vs_u32_wrap",
+        "receive_bounded_rejects_ge_maxSeq"
+      ],
+      "summary": "Machine-checked Lean 4 module (0 sorry, 0 custom axioms)."
+    },
+    {
+      "id": "lean-seqlock",
+      "engine": "Lean 4",
+      "name": "Seqlock",
+      "path": "verify/lean4/OctulipCore/Seqlock.lean",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 4,
+      "metric": "4 theorems",
+      "sample": [
+        "publish_begin_preserves_wf",
+        "publish_full_preserves_even_and_monotonic",
+        "odd_seq_rejects_try_read",
+        "try_read_consistent_snapshot"
+      ],
+      "summary": "Machine-checked Lean 4 module (0 sorry, 0 custom axioms)."
+    },
+    {
+      "id": "lean-shmipc",
+      "engine": "Lean 4",
+      "name": "ShmIpc",
+      "path": "verify/lean4/OctulipCore/ShmIpc.lean",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 16,
+      "metric": "16 theorems",
+      "sample": [
+        "attach_rejects_layout_mismatch",
+        "attach_rejects_unready",
+        "shm_slot_offset_in_bounds",
+        "shm_spsc_count_bounded",
+        "channel_domain_tag_separated",
+        "seqlock_layout_hash_separates_concrete_layouts"
+      ],
+      "summary": "Machine-checked Lean 4 module (0 sorry, 0 custom axioms)."
+    },
+    {
+      "id": "lean-spsctheorem",
+      "engine": "Lean 4",
+      "name": "SpscTheorem",
+      "path": "verify/lean4/OctulipCore/SpscTheorem.lean",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 3,
+      "metric": "3 theorems",
+      "sample": [
+        "spsc_zero_drop",
+        "spsc_conservation",
+        "k_min_32_zero_drop"
+      ],
+      "summary": "Machine-checked Lean 4 module (0 sorry, 0 custom axioms)."
+    },
+    {
+      "id": "lean-supervisor",
+      "engine": "Lean 4",
+      "name": "Supervisor",
+      "path": "verify/lean4/OctulipCore/Supervisor.lean",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 14,
+      "metric": "14 theorems",
+      "sample": [
+        "no_concurrent_writer_and_reader",
+        "no_direct_write_to_read",
+        "owned_commit_never_publishes_other_writer",
+        "owned_commit_rejects_non_owner",
+        "pool_only_commit_counterexample",
+        "only_bridge_release_exits_bridge_leased"
+      ],
+      "summary": "Machine-checked Lean 4 module (0 sorry, 0 custom axioms)."
+    },
+    {
+      "id": "lean-tieredmemory",
+      "engine": "Lean 4",
+      "name": "TieredMemory",
+      "path": "verify/lean4/OctulipCore/TieredMemory.lean",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 3,
+      "metric": "3 theorems",
+      "sample": [
+        "conservation_invariant",
+        "shield_reset_safe",
+        "frozen_safety_invariant"
+      ],
+      "summary": "Machine-checked Lean 4 module (0 sorry, 0 custom axioms)."
+    },
+    {
+      "id": "lean-topology",
+      "engine": "Lean 4",
+      "name": "Topology",
+      "path": "verify/lean4/OctulipCore/Topology.lean",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 6,
+      "metric": "6 theorems",
+      "sample": [
+        "adj_irreflexive",
+        "adj_symmetric",
+        "adj_distinct_neighbors",
+        "adj_is_q3_xor",
+        "diameter_le_3",
+        "bounded_neighbor_cas"
+      ],
+      "summary": "Machine-checked Lean 4 module (0 sorry, 0 custom axioms)."
+    },
+    {
+      "id": "tla-supervisor",
+      "engine": "TLA+/TLC2",
+      "name": "OctulipSupervisor",
+      "path": "specs/OctulipSupervisor.tla",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 6049,
+      "metric": "6,049 states · 1,764 distinct · d=33",
+      "sample": [
+        "TypeOK",
+        "MutualExclusion",
+        "NoLostBank"
+      ],
+      "summary": "Triple-buffered Tulip state machine safety & Q3 bridge lease invariants."
+    },
+    {
+      "id": "tla-protocol",
+      "engine": "TLA+/TLC2",
+      "name": "OctulipProtocol",
+      "path": "specs/OctulipProtocol.tla",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 2355,
+      "metric": "2,355 states · 853 distinct · d=11",
+      "sample": [
+        "WindowInBounds",
+        "OrderedCommit"
+      ],
+      "summary": "ReorderBuffer sliding window commit order and stale-slot eviction."
+    },
+    {
+      "id": "tla-fractal",
+      "engine": "TLA+/TLC2",
+      "name": "FractalPingPong",
+      "path": "specs/FractalPingPong.tla",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 152800,
+      "metric": "152,800 states · 29,791 distinct · d=30",
+      "sample": [
+        "NoTear",
+        "BoundedTurn"
+      ],
+      "summary": "Fractal alternating buffer handoff safety across producer/consumer phases."
+    },
+    {
+      "id": "tla-orbit",
+      "engine": "TLA+/TLC2",
+      "name": "AtomicOrbitModel",
+      "path": "specs/AtomicOrbitModel.tla",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 4321,
+      "metric": "4,321 states · 900 distinct · d=13",
+      "sample": [
+        "OrbitSafety",
+        "ZeroDeadlock"
+      ],
+      "summary": "Atomic state orbit progression and bounded recovery verification."
+    },
+    {
+      "id": "tla-hannibal",
+      "engine": "TLA+/TLC2",
+      "name": "HannibalBarca",
+      "path": "specs/HannibalBarca.tla",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 45,
+      "metric": "45 states · 12 distinct · d=5",
+      "sample": [
+        "ControlSafety"
+      ],
+      "summary": "Small bounded coordination check verifying deterministic phase gates."
+    },
+    {
+      "id": "tla-chaselev",
+      "engine": "TLA+/TLC2",
+      "name": "ChaseLevDeque",
+      "path": "specs/ChaseLevDeque.tla",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 1597,
+      "metric": "1,597 states · 928 distinct · d=7",
+      "sample": [
+        "NoDuplicatePop",
+        "NoLostItem"
+      ],
+      "summary": "Work-stealing deque protocol verified after release-sequence fix."
+    },
+    {
+      "id": "tla-chaselev-buggy",
+      "engine": "TLA+/TLC2",
+      "name": "ChaseLevBuggy (Negative Control)",
+      "path": "specs/ChaseLevBuggy.tla",
+      "scope": "Open-Core",
+      "status": "NEG_CTRL",
+      "count": 25,
+      "metric": "25 states · exit 12 (CI #52258684740)",
+      "sample": [
+        "ExpectedViolation"
+      ],
+      "summary": "Deliberately broken model proving TLC2 actively catches safety violations."
+    },
+    {
+      "id": "genmc-chaselev",
+      "engine": "GenMC RC11",
+      "name": "ChaseLevDeque (P0982R1 fix)",
+      "path": "verify/genmc_chase_lev.cpp",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 10,
+      "metric": "Caught in 10 execs / 0.15 s → Fixed",
+      "sample": [
+        "push()",
+        "pop() release",
+        "steal() seq_cst"
+      ],
+      "summary": "Real C++20/RC11 release-sequence violation caught by GenMC v0.20.0 (run 52590194649) and fixed with memory_order_release."
+    },
+    {
+      "id": "genmc-spsc-tulip",
+      "engine": "GenMC RC11",
+      "name": "SpscTulipSupervisor",
+      "path": "verify/genmc_spsc_tulip.cpp",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 42986,
+      "metric": "42,986 executions · 0 violations",
+      "sample": [
+        "grant_feed_slot",
+        "commit_grain",
+        "release_harvest_slot"
+      ],
+      "summary": "Exhaustive RC11 verification of the 0-RMW single-owner triple-buffered supervisor."
+    },
+    {
+      "id": "genmc-single-hop",
+      "engine": "GenMC RC11",
+      "name": "SingleHopRing (56B)",
+      "path": "verify/genmc_single_hop.cpp",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 50,
+      "metric": "50 executions · 0 violations",
+      "sample": [
+        "push(item)",
+        "pop(out)"
+      ],
+      "summary": "Inline-turn 64B cache-line ring handoff under RC11 acquire/release semantics."
+    },
+    {
+      "id": "genmc-seqlock",
+      "engine": "GenMC RC11",
+      "name": "Seqlock<T> (word-atomic)",
+      "path": "verify/genmc_seqlock.cpp",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 1,
+      "metric": "CI verified · 0 torn reads",
+      "sample": [
+        "publish()",
+        "try_read()",
+        "read()"
+      ],
+      "summary": "Word-by-word atomic payload transfer proving zero-UB non-tearing reads."
+    },
+    {
+      "id": "genmc-spsc",
+      "engine": "GenMC RC11",
+      "name": "FixedSpscRing",
+      "path": "verify/genmc_spsc.cpp",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 1,
+      "metric": "CI verified · 0 violations",
+      "sample": [
+        "try_push()",
+        "try_pop()"
+      ],
+      "summary": "Wait-free SPSC telemetry queue verified under RC11 weak memory model."
+    },
+    {
+      "id": "rtsan-hotpaths",
+      "engine": "Clang 20 RTSan",
+      "name": "7 Non-Blocking Hot Paths",
+      "path": "tests/test_rtsan_hotpaths.cpp",
+      "scope": "Open-Core",
+      "status": "PASS",
+      "count": 7,
+      "metric": "CI #53196185083 · 29 s · 0 traps",
+      "sample": [
+        "SpscTulipSupervisor",
+        "OctahedralMemorySupervisor",
+        "SingleHopRing",
+        "Seqlock",
+        "ReorderBuffer",
+        "FlightRecorder",
+        "PetalSlabView"
+      ],
+      "summary": "All 7 core hot paths pass -fsanitize=realtime inside [[clang::nonblocking]] scopes (256 iterations each)."
+    },
+    {
+      "id": "rtsan-neg-trap",
+      "engine": "Clang 20 RTSan",
+      "name": "Intentional malloc Trap (Negative Control)",
+      "path": ".github/workflows/rtsan.yml",
+      "scope": "Open-Core",
+      "status": "NEG_CTRL",
+      "count": 1,
+      "metric": "Trapped RealtimeSanitizer violation",
+      "sample": [
+        "--trigger-intentional-violation"
+      ],
+      "summary": "Confirms RTSan actively aborts on std::malloc inside [[clang::nonblocking]] (prevents false-green CI)."
+    }
+  ]
+}

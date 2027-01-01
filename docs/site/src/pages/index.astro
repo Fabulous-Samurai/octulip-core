@@ -1,0 +1,403 @@
+---
+import '../styles/global.css';
+import TulipStage from '../components/TulipStage';
+import BenchmarkLab from '../components/BenchmarkLab';
+import GenmcTimeline from '../components/GenmcTimeline';
+import ProofExplorer from '../components/ProofExplorer';
+import QuickstartTerminal from '../components/QuickstartTerminal';
+import proofManifest from '../data/proofs.json';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const leanTotalOpen = proofManifest.summary.leanOpenCoreTheorems;
+const leanModulesOpen = proofManifest.summary.leanOpenCoreModules;
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Octulip Core v2.6.0 — Formally Verified C++26 Real-Time Runtime</title>
+    <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`} />
+    <meta
+      name="description"
+      content="Formally verified, zero-allocation C++26 deterministic memory supervisor, SHM zero-copy IPC, and non-blocking flight observability verified with Lean 4, TLA+/TLC2, GenMC RC11, and Clang 20 RTSan."
+    />
+    <script is:inline>
+      (function () {
+        try {
+          var saved = localStorage.getItem('octulip-theme');
+          if (saved === 'light' || saved === 'dark') {
+            document.documentElement.setAttribute('data-theme', saved);
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+    <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
+
+    <!-- Top Navigation -->
+    <header class="sticky top-0 z-50 border-b border-[var(--border)] bg-[var(--bg-surface)]">
+      <div class="max-w-[1240px] mx-auto px-4 md:px-6 h-14 flex items-center justify-between gap-3">
+        <a href="#top" class="flex items-center gap-2.5 no-underline text-[var(--ink)]">
+          <span class="inline-block w-2.5 h-2.5 bg-[var(--signal-ok)]" aria-hidden="true"></span>
+          <span class="font-mono-tech font-semibold text-sm tracking-wider">OCTULIP CORE</span>
+          <span class="hidden sm:inline-block font-mono-tech text-[11px] px-1.5 py-0.5 border border-[var(--signal-ok)] text-[var(--signal-ok)] rounded-[3px]">
+            v2.6.0
+          </span>
+        </a>
+
+        <nav class="hidden md:flex items-center gap-5 text-xs font-mono-tech text-[var(--ink-soft)]" aria-label="Section links">
+          <a href="#architecture" class="hover:text-[var(--ink)] no-underline">TMA</a>
+          <a href="#benchmarks" class="hover:text-[var(--ink)] no-underline">Benchmarks</a>
+          <a href="#genmc" class="hover:text-[var(--ink)] no-underline">GenMC</a>
+          <a href="#proofs" class="hover:text-[var(--ink)] no-underline">Proofs</a>
+          <a href="#quickstart" class="hover:text-[var(--ink)] no-underline">Quickstart</a>
+        </nav>
+
+        <div class="flex items-center gap-2">
+          <button
+            id="theme-toggle"
+            type="button"
+            class="aero-btn font-mono-tech text-xs !min-h-[32px] !px-2.5"
+            aria-label="Toggle dark or light theme"
+          >
+            Light
+          </button>
+          <a
+            href="https://github.com/Fabulous-Samurai/octulip-core"
+            class="aero-btn aero-btn-primary text-xs !min-h-[32px] !px-3"
+          >
+            GitHub
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main-content" class="max-w-[1240px] mx-auto px-4 md:px-6 pb-20 space-y-16 md:space-y-24">
+      <!-- 1. Hero — Ignition + Interactive 3D Q3 Tulip Engine -->
+      <section id="top" class="pt-10 md:pt-14 space-y-7">
+        <div class="max-w-[820px] space-y-4">
+          <div class="font-mono-tech text-xs text-[var(--signal-ok)]">
+            GNU AGPLv3 Open-Core · Dual-Licensed for Proprietary Embedding
+          </div>
+          <h1
+            class="hero-title text-3xl sm:text-5xl font-semibold tracking-[-0.025em] leading-[1.08] m-0 text-[var(--ink)]"
+          >
+            Deterministic C++26 memory supervision, verified down to RC11.
+          </h1>
+          <p class="text-[15px] md:text-base text-[var(--ink-soft)] leading-relaxed m-0 max-w-[66ch]">
+            Triple-buffered <strong>Tulip Memory Architecture (TMA)</strong> with 8 cache-line-isolated pools, bounded O(1) pointer swaps, zero-copy SHM IPC, and non-blocking flight observability (MCAP, Perfetto, Arrow C Data Interface) — backed by {leanTotalOpen} open-core Lean 4 theorems, 7 TLA+/TLC2 specs, GenMC RC11, and Clang 20 RTSan.
+          </p>
+          <div class="flex flex-wrap gap-2.5 pt-1">
+            <a
+              href="https://github.com/Fabulous-Samurai/octulip-core/releases/tag/v2.6.0"
+              class="aero-btn aero-btn-primary"
+            >
+              Download Release v2.6.0
+            </a>
+            <a href="#quickstart" class="aero-btn">Reproduce in 60s</a>
+            <a
+              href="https://github.com/Fabulous-Samurai/octulip-core/blob/master/COMMERCIAL_LICENSE.md"
+              class="aero-btn"
+            >
+              Commercial License
+            </a>
+          </div>
+        </div>
+
+        <!-- 4 Verified KPI Tiles -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 reveal-group">
+          <div class="aero-panel p-4 reveal-item">
+            <div class="font-mono-tech text-[11px] uppercase tracking-wider text-[var(--ink-muted)]">16 KB PetalSwap p50</div>
+            <div class="font-mono-tech text-2xl font-semibold text-[var(--signal-ok)] mt-1">22.7 ns</div>
+            <div class="font-mono-tech text-xs text-[var(--ink-soft)] mt-0.5">p99.9 29.1 ns · 16.9× vs mimalloc</div>
+          </div>
+          <div class="aero-panel p-4 reveal-item">
+            <div class="font-mono-tech text-[11px] uppercase tracking-wider text-[var(--ink-muted)]">SHM Zero-Copy IPC p50</div>
+            <div class="font-mono-tech text-2xl font-semibold text-[var(--signal-ok)] mt-1">321 ns</div>
+            <div class="font-mono-tech text-xs text-[var(--ink-soft)] mt-0.5">p99 360 ns · 0 allocs (Linux CI)</div>
+          </div>
+          <div class="aero-panel p-4 reveal-item">
+            <div class="font-mono-tech text-[11px] uppercase tracking-wider text-[var(--ink-muted)]">Lean 4 Open-Core</div>
+            <div class="font-mono-tech text-2xl font-semibold text-[var(--ink)] mt-1">{leanTotalOpen} theorems</div>
+            <div class="font-mono-tech text-xs text-[var(--ink-soft)] mt-0.5">{leanModulesOpen} modules · 0 sorry / axiom</div>
+          </div>
+          <div class="aero-panel p-4 reveal-item">
+            <div class="font-mono-tech text-[11px] uppercase tracking-wider text-[var(--ink-muted)]">SonarCloud Gate</div>
+            <div class="font-mono-tech text-2xl font-semibold text-[var(--ink)] mt-1">A / A / A</div>
+            <div class="font-mono-tech text-xs text-[var(--ink-soft)] mt-0.5">0 Bugs · 0 Vuln. · 0 BLOCKER</div>
+          </div>
+        </div>
+
+        <!-- Interactive 3D Signature Scene -->
+        <TulipStage client:only="react" />
+      </section>
+
+      <!-- 2. TMA Triple-Buffered PetalSwap -->
+      <section id="architecture" class="space-y-6 reveal-section">
+        <div class="space-y-2 max-w-[70ch]">
+          <h2 class="text-xl md:text-2xl font-semibold tracking-[-0.015em] m-0">
+            Triple-Buffered PetalSwap &amp; 64B Isolation
+          </h2>
+          <p class="text-sm md:text-[15px] text-[var(--ink-soft)] m-0">
+            Each <strong>Tulip</strong> pool owns three 16 KiB <strong>Petals</strong> arranged across isolated 64-byte cache lines. Single-owner pipelines use <code>SpscTulipSupervisor</code> (0 RMW instructions, plain acquire/release), while multi-owner pools and cross-pool Q3 neighbor swaps use <code>OctahedralMemorySupervisor</code>.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="aero-panel p-5 space-y-2">
+            <div class="font-mono-tech text-xs font-semibold text-[var(--signal-info)]">FEED STAGE</div>
+            <h3 class="text-base font-medium m-0">Zero-stall producer write</h3>
+            <p class="text-sm text-[var(--ink-soft)] m-0">
+              Producer acquires the idle petal slot, fills up to 16 KiB of payload in place, and publishes readiness with <code>memory_order_release</code>.
+            </p>
+          </div>
+          <div class="aero-panel p-5 space-y-2">
+            <div class="font-mono-tech text-xs font-semibold text-[var(--signal-warn)]">GRAIN STAGE</div>
+            <h3 class="text-base font-medium m-0">Deterministic transform</h3>
+            <p class="text-sm text-[var(--ink-soft)] m-0">
+              Processing operates directly on the owned bank without heap allocation, copying, or blocking the producer thread.
+            </p>
+          </div>
+          <div class="aero-panel p-5 space-y-2">
+            <div class="font-mono-tech text-xs font-semibold text-[var(--signal-ok)]">HARVEST STAGE</div>
+            <h3 class="text-base font-medium m-0">Bounded O(1) recycle</h3>
+            <p class="text-sm text-[var(--ink-soft)] m-0">
+              Consumer drains completed data and returns the bank under <strong>Epoch Guard</strong> ownership checks, keeping tail latency flat.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Dual-Cubical Q3 Diagram -->
+      <section class="space-y-6 reveal-section">
+        <div class="flex flex-wrap items-end justify-between gap-4">
+          <div class="space-y-2 max-w-[68ch]">
+            <h2 class="text-xl md:text-2xl font-semibold tracking-[-0.015em] m-0">
+              Dual-Cubical Q3 Topology &amp; Memory Planes
+            </h2>
+            <p class="text-sm md:text-[15px] text-[var(--ink-soft)] m-0">
+              Eight pools sit on the vertices of the Q3 hypercube (12 symmetric XOR neighbor edges). Hot-plane telemetry drains into a <code>PagedBumpArena</code> with a <code>BufferShieldArena</code> watermark and seals immutable snapshots into a read-only <code>FrozenArena</code>.
+            </p>
+          </div>
+        </div>
+        <div class="aero-panel p-4 overflow-x-auto">
+          <img
+            id="arch-svg"
+            src={`${base}/assets/architecture-dark.svg`}
+            alt="Octulip Tulip Memory Architecture diagram showing Hot, Cold, and Frozen planes across Q3 pools"
+            class="w-full h-auto block"
+          />
+        </div>
+      </section>
+
+      <!-- 4. Module 1 — Interactive Benchmark Lab -->
+      <section id="benchmarks" class="space-y-5 reveal-section">
+        <div class="space-y-2 max-w-[70ch]">
+          <h2 class="text-xl md:text-2xl font-semibold tracking-[-0.015em] m-0">
+            Measured Latency Comparisons
+          </h2>
+          <p class="text-sm md:text-[15px] text-[var(--ink-soft)] m-0">
+            Zero synthetic sleep delays and zero mismatched control periods. Toggle between <code>log10</code> and <code>linear</code> scale across Ubuntu 24.04 CI, Core-2 pinned HIL chaos, and bare-metal 16 KiB PetalSwap runs.
+          </p>
+        </div>
+        <BenchmarkLab client:visible />
+      </section>
+
+      <!-- 5. Tiered Memory & Flight Observability -->
+      <section class="space-y-5 reveal-section">
+        <div class="space-y-2 max-w-[70ch]">
+          <h2 class="text-xl md:text-2xl font-semibold tracking-[-0.015em] m-0">
+            Zero-Dependency Flight Observability
+          </h2>
+          <p class="text-sm md:text-[15px] text-[var(--ink-soft)] m-0">
+            Promoted to public <code>octulip-core</code> under ADR-0003: signal-safe black-box recording drains lock-free rings into industry-standard open formats without disturbing real-time loops.
+          </p>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 font-mono-tech text-xs">
+          <div class="aero-panel p-4 space-y-1.5">
+            <div class="text-[var(--signal-ok)] font-semibold">FlightRecorder</div>
+            <div class="text-[var(--ink-soft)] font-sans text-sm">64B POD samples, overwriting black-box tail ring, zero hot-path syscalls.</div>
+          </div>
+          <div class="aero-panel p-4 space-y-1.5">
+            <div class="text-[var(--signal-crit)] font-semibold">CrashDumper</div>
+            <div class="text-[var(--ink-soft)] font-sans text-sm">Signal-safe FNV-1a64 chunked dumps surviving SIGSEGV faults.</div>
+          </div>
+          <div class="aero-panel p-4 space-y-1.5">
+            <div class="text-[var(--signal-info)] font-semibold">MCAP v0 / Perfetto</div>
+            <div class="text-[var(--ink-soft)] font-sans text-sm">Open captures straight in Foxglove, Lichtblick, or ui.perfetto.dev.</div>
+          </div>
+          <div class="aero-panel p-4 space-y-1.5">
+            <div class="text-[var(--signal-warn)] font-semibold">Arrow → DuckDB 1.5.6</div>
+            <div class="text-[var(--ink-soft)] font-sans text-sm">Zero-alloc Arrow C Data Interface: 100k rows in 38.55 ms (2.59 M/s).</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. Module 2 — Interactive GenMC P0982R1 Timeline -->
+      <section id="genmc" class="space-y-5 reveal-section">
+        <div class="space-y-2 max-w-[72ch]">
+          <h2 class="text-xl md:text-2xl font-semibold tracking-[-0.015em] m-0">
+            Real Weak-Memory Bug Caught by GenMC v0.20.0
+          </h2>
+          <p class="text-sm md:text-[15px] text-[var(--ink-soft)] m-0">
+            Standard unit tests and ThreadSanitizer missed a C++20/RC11 release-sequence violation (<code>P0982R1</code>) in <code>ChaseLevDeque::pop()</code>. Step through how GenMC caught it in 10 executions (0.15 s) and how upgrading one store fixed it.
+          </p>
+        </div>
+        <GenmcTimeline client:visible />
+      </section>
+
+      <!-- 7. Module 3 — Formal Proof Explorer -->
+      <section id="proofs" class="space-y-5 reveal-section">
+        <div class="space-y-2 max-w-[72ch]">
+          <h2 class="text-xl md:text-2xl font-semibold tracking-[-0.015em] m-0">
+            Formal Proof &amp; Verification Explorer
+          </h2>
+          <p class="text-sm md:text-[15px] text-[var(--ink-soft)] m-0">
+            Counts are generated directly from <code>verify/lean4/OctulipCore/*.lean</code> at build time, keeping the <strong>Open-Core Boundary</strong> strictly separate from private commercial modules.
+          </p>
+        </div>
+        <ProofExplorer client:visible />
+      </section>
+
+      <!-- 8. Module 4 — 60s Reproducible Terminal & Dual Licensing -->
+      <section id="quickstart" class="space-y-5 reveal-section">
+        <div class="space-y-2 max-w-[70ch]">
+          <h2 class="text-xl md:text-2xl font-semibold tracking-[-0.015em] m-0">
+            Reproduce in 60 Seconds
+          </h2>
+          <p class="text-sm md:text-[15px] text-[var(--ink-soft)] m-0">
+            Consume the header-only core via CMake or vcpkg, export black-box dumps to MCAP/Perfetto, or run the bare-metal <code>PREEMPT_RT</code> + <code>perf c2c --double-cl</code> harness.
+          </p>
+        </div>
+        <QuickstartTerminal client:visible />
+      </section>
+
+      <section id="licensing" class="space-y-5 reveal-section">
+        <div class="space-y-2 max-w-[70ch]">
+          <h2 class="text-xl md:text-2xl font-semibold tracking-[-0.015em] m-0">
+            Dual Licensing &amp; Commercial Options
+          </h2>
+          <p class="text-sm md:text-[15px] text-[var(--ink-soft)] m-0">
+            <code>octulip-core</code> is open source under <strong>GNU AGPLv3</strong>. Commercial licenses and assurance packs are available for closed-source embedding and regulated deployments.
+          </p>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="aero-panel p-4 space-y-1.5">
+            <div class="font-semibold text-sm">Open-Core (AGPLv3)</div>
+            <p class="text-xs text-[var(--ink-soft)] m-0">Full runtime, SHM IPC, FlightTelemetry, MCAP/Perfetto, Arrow bridge, and formal proofs.</p>
+          </div>
+          <div class="aero-panel p-4 space-y-1.5">
+            <div class="font-semibold text-sm">Commercial Dev / OEM</div>
+            <p class="text-xs text-[var(--ink-soft)] m-0">Proprietary closed-source embedding for robotics, defense, HFT, and edge-AI products.</p>
+          </div>
+          <div class="aero-panel p-4 space-y-1.5">
+            <div class="font-semibold text-sm">Air-Gapped LTS</div>
+            <p class="text-xs text-[var(--ink-soft)] m-0">Pinned long-term releases, offline SBOM deliverables, and priority security patches.</p>
+          </div>
+          <div class="aero-panel p-4 space-y-1.5">
+            <div class="font-semibold text-sm">Verification Evidence</div>
+            <p class="text-xs text-[var(--ink-soft)] m-0">DO-178C / ISO 26262 traceability dossier (Lean 4, TLA+, GenMC, RTSan, SLSA).</p>
+          </div>
+        </div>
+        <div class="text-xs font-mono-tech text-[var(--ink-muted)]">
+          Contact: Efe Sevil · 152120231067@ogrenci.ogu.edu.tr · GitHub: @Fabulous-Samurai
+        </div>
+      </section>
+    </main>
+
+    <footer class="border-t border-[var(--border)] py-8 px-4 text-center text-xs font-mono-tech text-[var(--ink-muted)]">
+      Copyright © 2026–2027 Efe Sevil — Octulip Core v2.6.0 · Built with Astro 5 + Three.js + uPlot + GSAP (isolated inside docs/site/).
+    </footer>
+
+    <script>
+      import gsap from 'gsap';
+      import { ScrollTrigger } from 'gsap/ScrollTrigger';
+      import Lenis from 'lenis';
+
+      gsap.registerPlugin(ScrollTrigger);
+
+      // Theme toggle + architecture SVG sync
+      const html = document.documentElement;
+      const themeBtn = document.getElementById('theme-toggle');
+      const archSvg = document.getElementById('arch-svg') as HTMLImageElement | null;
+
+      function syncThemeUi() {
+        const isDark = html.getAttribute('data-theme') !== 'light';
+        if (themeBtn) themeBtn.textContent = isDark ? 'Light' : 'Dark';
+        if (archSvg) {
+          archSvg.src = isDark
+            ? '/octulip-core/assets/architecture-dark.svg'
+            : '/octulip-core/assets/architecture-light.svg';
+        }
+      }
+      syncThemeUi();
+
+      themeBtn?.addEventListener('click', () => {
+        const next = html.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+        html.setAttribute('data-theme', next);
+        try {
+          localStorage.setItem('octulip-theme', next);
+        } catch {}
+        syncThemeUi();
+      });
+
+      // Single rAF ticker: Lenis + GSAP ScrollTrigger (skipped under reduced-motion)
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const progressBar = document.getElementById('scroll-progress');
+
+      if (!reduced) {
+        const lenis = new Lenis({ autoRaf: false, lerp: 0.09 });
+        lenis.on('scroll', ScrollTrigger.update);
+        gsap.ticker.add((time) => {
+          lenis.raf(time * 1000);
+        });
+        gsap.ticker.lagSmoothing(0);
+
+        window.addEventListener(
+          'scroll',
+          () => {
+            if (!progressBar) return;
+            const max = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
+            progressBar.style.transform = `scaleX(${Math.min(Math.max(window.scrollY / max, 0), 1)})`;
+          },
+          { passive: true }
+        );
+
+        const mm = gsap.matchMedia();
+        mm.add('(prefers-reduced-motion: no-preference)', () => {
+          gsap.from('.hero-title', {
+            y: 20,
+            opacity: 0,
+            duration: 0.75,
+            ease: 'power3.out',
+          });
+          gsap.from('.reveal-item', {
+            y: 16,
+            opacity: 0,
+            duration: 0.6,
+            stagger: 0.07,
+            ease: 'power2.out',
+            delay: 0.12,
+          });
+          document.querySelectorAll('.reveal-section').forEach((sec) => {
+            gsap.from(sec, {
+              y: 22,
+              opacity: 0,
+              duration: 0.65,
+              ease: 'power2.out',
+              scrollTrigger: {
+                trigger: sec,
+                start: 'top 86%',
+                toggleActions: 'play none none none',
+              },
+            });
+          });
+        });
+      }
+    </script>
+  </body>
+</html>

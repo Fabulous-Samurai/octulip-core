@@ -64,3 +64,8 @@ tools/visualizer-pro/assets/*.hdr
 
 # Local Graphify knowledge graph cache
 graphify-out/
+
+# Static showcase build & dependencies (isolated from C++26 core)
+docs/site/node_modules/
+docs/site/dist/
+docs/site/.astro/
