@@ -60,4 +60,15 @@ inline void cpu_relax() noexcept {
     OCTULIP_CPU_PAUSE();
 }
 
+// Clang 20+ RealtimeSanitizer (RTSan) / Function Effect Analysis annotation
+#if defined(__clang__) && defined(__has_cpp_attribute)
+    #if __has_cpp_attribute(clang::nonblocking)
+        #define OCTULIP_NONBLOCKING [[clang::nonblocking]]
+    #else
+        #define OCTULIP_NONBLOCKING
+    #endif
+#else
+    #define OCTULIP_NONBLOCKING
+#endif
+
 } // namespace octulip::core

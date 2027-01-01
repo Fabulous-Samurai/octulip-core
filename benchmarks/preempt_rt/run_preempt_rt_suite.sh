@@ -344,7 +344,9 @@ else
         echo "[preempt_rt] Running perf c2c record -F 2000 on bench_tulip_mpmc_vs_rmw_free..."
         if "${PERF_PATH}" c2c record -F 2000 -o "${OUT_DIR}/perf_c2c.data" -- \
             "${BUILD_DIR}/bench_tulip_mpmc_vs_rmw_free" > "${OUT_DIR}/logs/perf_c2c_record.log" 2>&1; then
-            if "${PERF_PATH}" c2c report -i "${OUT_DIR}/perf_c2c.data" --stdio \
+            if "${PERF_PATH}" c2c report -i "${OUT_DIR}/perf_c2c.data" --double-cl --stdio \
+                > "${OUT_DIR}/logs/perf_c2c_report.log" 2>&1 || \
+               "${PERF_PATH}" c2c report -i "${OUT_DIR}/perf_c2c.data" --stdio \
                 > "${OUT_DIR}/logs/perf_c2c_report.log" 2>&1; then
                 PERF_C2C_STATUS="ok"
                 PERF_C2C_REASON=""

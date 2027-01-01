@@ -1,0 +1,3 @@
+*.sh text eol=lf
+specs/*.sh text eol=lf
+benchmarks/preempt_rt/*.sh text eol=lf

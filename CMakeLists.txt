@@ -37,6 +37,15 @@ add_library(octulip_compiler_flags INTERFACE)
 
 option(OCTULIP_ENABLE_NATIVE_ARCH "Enable -march=native on non-cross-compiled x86_64 builds" OFF)
 
+option(OCTULIP_ENABLE_RTSAN "Enable Clang 20+ RealtimeSanitizer (-fsanitize=realtime)" OFF)
+if(OCTULIP_ENABLE_RTSAN)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS "20.0")
+    message(FATAL_ERROR "OCTULIP_ENABLE_RTSAN requires Clang 20.0 or higher.")
+  endif()
+  target_compile_options(octulip_compiler_flags INTERFACE -fsanitize=realtime)
+  target_link_options(octulip_compiler_flags INTERFACE -fsanitize=realtime)
+endif()
+
 
 if(MSVC)
 
@@ -1215,6 +1224,16 @@ if(OCTULIP_FLIGHT_TELEMETRY)
       endif()
       add_test(NAME ArrowDuckDBBridge COMMAND test_arrow_duckdb_bridge)
       set_tests_properties(ArrowDuckDBBridge PROPERTIES LABELS "fast;telemetry")
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rtsan_hotpaths.cpp")
+      add_executable(test_rtsan_hotpaths tests/test_rtsan_hotpaths.cpp)
+      target_link_libraries(test_rtsan_hotpaths PRIVATE
+          Octulip::FlightTelemetry
+          octulip_compiler_flags
+      )
+      add_test(NAME RtsanHotPaths COMMAND test_rtsan_hotpaths)
+      set_tests_properties(RtsanHotPaths PROPERTIES LABELS "fast;rtsan")
     endif()
 
     if(TARGET octulip_flight_console AND TARGET octulip_flight_dump_reader AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_flight_console_e2e.cpp")

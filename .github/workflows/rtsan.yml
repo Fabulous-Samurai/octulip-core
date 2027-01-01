@@ -1,0 +1,70 @@
+name: RealtimeSanitizer (Clang 20)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rtsan:
+    name: Clang 20 RTSan (Non-Blocking Hot Paths)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Clang 20 & RTSan runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-20.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y clang-20 libclang-rt-20-dev
+          clang++-20 --version
+
+      - name: Compile RTSan hot-path harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang++-20 -std=c++26 -O2 -g \
+            -Wall -Wextra -Wpedantic -Wno-function-effects \
+            -fsanitize=realtime -pthread \
+            -I . -I include -I include/flight_telemetry \
+            tests/test_rtsan_hotpaths.cpp \
+            -o /tmp/test_rtsan_hotpaths
+
+      - name: Positive gate (7 hot paths must be nonblocking)
+        shell: bash
+        run: |
+          set -euo pipefail
+          /tmp/test_rtsan_hotpaths
+
+      - name: Negative gate (prove RTSan traps intentional malloc)
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          OUT=$(/tmp/test_rtsan_hotpaths --trigger-intentional-violation 2>&1)
+          RC=$?
+          set -e
+          echo "$OUT"
+          if [ "$RC" -eq 0 ]; then
+            echo "ERROR: RTSan negative gate exited 0 (sanitizer inactive!)" >&2
+            exit 1
+          fi
+          if ! echo "$OUT" | grep -q "RealtimeSanitizer"; then
+            echo "ERROR: RTSan negative gate did not report RealtimeSanitizer!" >&2
+            exit 1
+          fi
+          echo "RTSAN_NEGATIVE_GATE_OK rc=$RC"
