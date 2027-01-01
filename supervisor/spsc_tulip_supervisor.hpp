@@ -142,22 +142,22 @@ public:
 
     // --- Feed Stage (single owner per pool_id, 0 CAS) ---
     [[nodiscard]] octulip::core::BankPayload* grant_feed_slot(uint8_t pool_id) noexcept {
-        if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
+        if (pool_id >= octulip::core::POOL_COUNT) [[unlikely]] return nullptr;
         Tulip& tulip = tulips_[pool_id];
         PetalSlot& slot = tulip.slots[tulip.feed_cursor];
-        if (!slot.bank) return nullptr;
-        if (slot.state.load(std::memory_order_acquire) != 0u) return nullptr;
+        if (!slot.bank) [[unlikely]] return nullptr;
+        if (slot.state.load(std::memory_order_acquire) != 0u) [[unlikely]] return nullptr;
         slot.state.store(1u, std::memory_order_relaxed);
         slot.bank->header.status = octulip::core::BankState::Writing;
         return slot.bank;
     }
 
     bool commit_feed(uint8_t pool_id, uint32_t bytes) noexcept {
-        if (pool_id >= octulip::core::POOL_COUNT) return false;
+        if (pool_id >= octulip::core::POOL_COUNT) [[unlikely]] return false;
         Tulip& tulip = tulips_[pool_id];
         const uint8_t idx = tulip.feed_cursor;
         PetalSlot& slot = tulip.slots[idx];
-        if (!slot.bank || slot.state.load(std::memory_order_relaxed) != 1u) return false;
+        if (!slot.bank || slot.state.load(std::memory_order_relaxed) != 1u) [[unlikely]] return false;
         slot.bank->header.payload_bytes = bytes;
         slot.bank->header.status = octulip::core::BankState::Ready;
         tulip.feed_cursor = next_slot(idx);
@@ -174,22 +174,22 @@ public:
 
     // --- Grain Stage (single owner per pool_id, 0 CAS) ---
     [[nodiscard]] octulip::core::BankPayload* grant_grain_slot(uint8_t pool_id) noexcept {
-        if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
+        if (pool_id >= octulip::core::POOL_COUNT) [[unlikely]] return nullptr;
         Tulip& tulip = tulips_[pool_id];
         PetalSlot& slot = tulip.slots[tulip.grain_cursor];
-        if (!slot.bank) return nullptr;
-        if (slot.state.load(std::memory_order_acquire) != 2u) return nullptr;
+        if (!slot.bank) [[unlikely]] return nullptr;
+        if (slot.state.load(std::memory_order_acquire) != 2u) [[unlikely]] return nullptr;
         slot.state.store(3u, std::memory_order_relaxed);
         slot.bank->header.status = octulip::core::BankState::Reading;
         return slot.bank;
     }
 
     bool commit_grain(uint8_t pool_id) noexcept {
-        if (pool_id >= octulip::core::POOL_COUNT) return false;
+        if (pool_id >= octulip::core::POOL_COUNT) [[unlikely]] return false;
         Tulip& tulip = tulips_[pool_id];
         const uint8_t idx = tulip.grain_cursor;
         PetalSlot& slot = tulip.slots[idx];
-        if (!slot.bank || slot.state.load(std::memory_order_relaxed) != 3u) return false;
+        if (!slot.bank || slot.state.load(std::memory_order_relaxed) != 3u) [[unlikely]] return false;
         slot.bank->header.status = octulip::core::BankState::Harvested;
         tulip.grain_cursor = next_slot(idx);
         slot.state.store(4u, std::memory_order_release);
@@ -205,23 +205,22 @@ public:
 
     // --- Harvest Stage (single owner per pool_id, 0 CAS) ---
     [[nodiscard]] octulip::core::BankPayload* grant_harvest_slot(uint8_t pool_id) noexcept {
-        if (pool_id >= octulip::core::POOL_COUNT) return nullptr;
+        if (pool_id >= octulip::core::POOL_COUNT) [[unlikely]] return nullptr;
         Tulip& tulip = tulips_[pool_id];
         PetalSlot& slot = tulip.slots[tulip.harvest_cursor];
-        if (!slot.bank) return nullptr;
-        if (slot.state.load(std::memory_order_acquire) != 4u) return nullptr;
+        if (!slot.bank) [[unlikely]] return nullptr;
+        if (slot.state.load(std::memory_order_acquire) != 4u) [[unlikely]] return nullptr;
         slot.state.store(5u, std::memory_order_relaxed);
         return slot.bank;
     }
 
     bool release_harvest_slot(uint8_t pool_id) noexcept {
-        if (pool_id >= octulip::core::POOL_COUNT) return false;
+        if (pool_id >= octulip::core::POOL_COUNT) [[unlikely]] return false;
         Tulip& tulip = tulips_[pool_id];
         const uint8_t idx = tulip.harvest_cursor;
         PetalSlot& slot = tulip.slots[idx];
-        if (!slot.bank || slot.state.load(std::memory_order_relaxed) != 5u) return false;
+        if (!slot.bank || slot.state.load(std::memory_order_relaxed) != 5u) [[unlikely]] return false;
         slot.bank->clear();
-        slot.bank->header.status = octulip::core::BankState::Uninitialized;
         tulip.harvest_cursor = next_slot(idx);
         slot.state.store(0u, std::memory_order_release);
         return true;

@@ -34,10 +34,14 @@ private:
     alignas(64) std::array<Slot, WINDOW_SIZE> buffer_{};
     alignas(64) std::atomic<uint32_t> expected_seq_{1};
 
+    static_assert(sizeof(security::SecureCacheCell) == 64 &&
+                      alignof(security::SecureCacheCell) >= alignof(uint64_t),
+                  "SecureCacheCell must be 64B and at least 8B aligned");
+
     static void wipe_slot(Slot& slot) noexcept {
-        auto* p = static_cast<volatile std::byte*>(static_cast<void*>(&slot.cell));
-        for (size_t i = 0; i < sizeof(slot.cell); ++i) {
-            p[i] = std::byte{0};
+        auto* p = reinterpret_cast<volatile uint64_t*>(&slot.cell);
+        for (size_t i = 0; i < sizeof(slot.cell) / sizeof(uint64_t); ++i) {
+            p[i] = 0ULL;
         }
         slot.sequence_id.store(0, std::memory_order_relaxed);
     }
@@ -67,6 +71,10 @@ public:
         const size_t slot_idx = seq & MASK;
         Slot& target_slot = buffer_[slot_idx];
 
+        // TTAS ön-kontrol: dolu/meşgul slotta gereksiz RFO/CAS invalidation fırtınasını önle.
+        if (target_slot.state.load(std::memory_order_relaxed) != static_cast<uint8_t>(SlotState::Empty)) [[unlikely]] {
+            return false;
+        }
         // Slot yalnizca Empty durumundaysa tek bir atomik CAS ile sahiplen
         if (auto expected_state = static_cast<uint8_t>(SlotState::Empty); !target_slot.state.compare_exchange_strong(
                 expected_state,
@@ -104,6 +112,10 @@ public:
         const size_t slot_idx = expected & MASK;
         Slot& target_slot = buffer_[slot_idx];
 
+        // TTAS ön-kontrol: boş slotta polling yapan tüketicinin gereksiz RFO üretmesini önle.
+        if (target_slot.state.load(std::memory_order_relaxed) != static_cast<uint8_t>(SlotState::Ready)) {
+            return std::nullopt;
+        }
         if (auto expected_state = static_cast<uint8_t>(SlotState::Ready); !target_slot.state.compare_exchange_strong(
                 expected_state,
                 static_cast<uint8_t>(SlotState::Reading),

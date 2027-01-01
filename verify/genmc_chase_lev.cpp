@@ -15,12 +15,17 @@ struct ChaseLevModel {
     // (mirrors core/chase_lev_deque.h cache-line isolation).
     alignas(64) std::atomic<int64_t> top_{0};
     alignas(64) std::atomic<int64_t> bottom_{0};
+    int64_t cached_top_{0};
     alignas(64) std::atomic<uint64_t> buffer_[kCap]{};
 
     bool push(uint64_t val) noexcept {
         const int64_t b = bottom_.load(std::memory_order_relaxed);
-        const int64_t t = top_.load(std::memory_order_acquire);
-        if (b - t >= static_cast<int64_t>(kCap)) return false;
+        int64_t t = cached_top_;
+        if (b - t >= static_cast<int64_t>(kCap)) {
+            t = top_.load(std::memory_order_acquire);
+            cached_top_ = t;
+            if (b - t >= static_cast<int64_t>(kCap)) return false;
+        }
         buffer_[static_cast<std::size_t>(b) & kMask].store(val, std::memory_order_relaxed);
         bottom_.store(b + 1, std::memory_order_release);
         return true;

@@ -185,6 +185,15 @@ cmake --build build-tracy --target octulip_tracy_e2e_demo -j2
   * **Core 2 Pinned Live HIL (`CALM`, `n=43`):** Octulip `p50 800 ns` / `p99 5.4 µs` vs. Ghost `p50 700 ns` / `p99 9.7 µs` (**1.80×** tighter tail).
   * **Core 2 Pinned Live HIL (`CHURN`, `n=47`):** Octulip `p50 400 ns` / `p99 4.7 µs` vs. Ghost `p50 800 ns` / `p99 14.0 µs` (**2.00×** lower p50, **2.98×** tighter tail).
 * **Zero-Dep Arrow C Data Interface ↔ DuckDB 1.5.6 (`include/telemetry/arrow_c_data.hpp`):** `ReusableRamPerfStorage` eliminates per-chunk heap allocations across `100,000` `TelemetrySample` rows (`MEDIAN(3)` after warmup): **38.55 ms (2.59 M-rows/s)** vs. Row-by-Row Appender **42.55 ms (2.35 M-rows/s)** — **`1.104×` speedup** with **0 ns** Hot-Plane overhead and native DuckDB/Polars/PyArrow compatibility.
+* **Cross-Process ROS 2 Jazzy / SHM IPC Matrix (Ubuntu 24.04 CI, AMD EPYC 9V74, `5,000` iters, `250` warmup, run `53190811844`):**
+
+| IPC Stack | p50 (ns) | p99 (ns) | p99.9 (ns) | Heap Allocs | Octulip Advantage (p50) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Octulip SHM ZeroCopy** | **321** | **360** | **380 – 2,574** | **0** | **1.0× (Baseline)** |
+| `iceoryx2 v0.11.0` ZeroCopy | 1,252 – 1,292 | 1,382 – 1,412 | 10,415 – 16,874 | 0 | **3.9× – 4.0×** |
+| `Serialized MutexCopy` | 1,863 – 1,902 | 4,707 – 5,167 | 14,562 – 15,573 | 10,000 | **5.8× – 5.9×** |
+| ROS 2 Jazzy `rmw_zenoh_cpp` | 24,296 | 36,885 | 64,465 | 10,000 | **75.7×** *(p99.9: **169.6×**)* |
+| ROS 2 Jazzy `rmw_fastrtps_cpp` | 35,582 | 48,121 | 97,975 | 10,000 | **110.8×** |
 
 ---
 

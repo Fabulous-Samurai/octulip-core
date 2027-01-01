@@ -82,12 +82,17 @@ public:
         auto& rec = octulip::telemetry::TlaTraceRecorder::instance();
         std::lock_guard<std::mutex> trace_lock{rec.mutex()};
 #endif
-        int64_t b = bottom_.load(std::memory_order_relaxed);
+        const int64_t b = bottom_.load(std::memory_order_relaxed);
 
-        // Kapasite kontrolü (signed ile güvenli)
-        int64_t t = top_.load(std::memory_order_acquire);
-        if (b - t >= static_cast<int64_t>(buffer_mask_ + 1)) {
-            return false;
+        // Kapasite kontrolü (signed ile güvenli); owner-local cached_top_ ile
+        // gereksiz çapraz-çekirdek top_ MESI ping-pong'unu engelle.
+        int64_t t = cached_top_;
+        if (b - t >= static_cast<int64_t>(buffer_mask_ + 1)) [[unlikely]] {
+            t = top_.load(std::memory_order_acquire);
+            cached_top_ = t;
+            if (b - t >= static_cast<int64_t>(buffer_mask_ + 1)) [[unlikely]] {
+                return false;
+            }
         }
 
         buffer_[b & buffer_mask_].store_relaxed(task);
@@ -95,7 +100,7 @@ public:
 #if OCTULIP_ENABLE_TLA_TRACE
         rec.emit_chase_lev_locked(
             "Push", true, 0u, static_cast<std::uint64_t>(task.task_id),
-            b, 0, true, t, b + 1);
+            b, 0, true, top_.load(std::memory_order_relaxed), b + 1);
 #endif
         return true;
     }
@@ -275,6 +280,7 @@ private:
     // İşaretli tam sayılar (underflow güvenli)
     alignas(64) std::atomic<int64_t> top_{0};
     alignas(64) std::atomic<int64_t> bottom_{0};
+    int64_t cached_top_{0}; // owner-private cache line (bottom_ ile paylaşılır)
 };
 
 } // namespace octulip::core

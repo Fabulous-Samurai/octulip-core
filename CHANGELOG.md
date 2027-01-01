@@ -38,6 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Extended `.github/workflows/ros2-stackc-bench.yml` to benchmark `RMW_IMPLEMENTATION=rmw_zenoh_cpp` alongside `iceoryx2` and default ROS 2 Jazzy DDS when available.
   - Synchronized `include/version.hpp`, `CMakeLists.txt`, `packaging/vcpkg/ports/octulip-core/vcpkg.json`, and `packaging/vcpkg/versions/baseline.json` to **`2.6.0`**.
 
+### Changed
+- **Hot-Path Microarchitectural Optimizations:**
+  - `ChaseLevDeque::push()` (`core/chase_lev_deque.h`, mirrored in `verify/genmc_chase_lev.cpp`): owner-local `cached_top_` eliminates redundant cross-core `top_.load(acquire)` MESI traffic during active stealing.
+  - `ReorderBuffer` (`protocol/reorder_buffer.hpp`): added `load(relaxed)` TTAS pre-checks before CAS in `receive_packet()` / `commit_next()` and upgraded `wipe_slot()` from 64×1B to 8×8B `volatile uint64_t` stores.
+  - `SpscTulipSupervisor` (`supervisor/spsc_tulip_supervisor.hpp`): removed duplicate `header.status` write after `clear()` and added `[[unlikely]]` on error branches.
+  - `SingleHopRing` (`include/telemetry/single_hop_ring.hpp`): hoisted `Slot* const data_` onto the immutable header cache line and marked empty/full checks `[[unlikely]]`.
+- **Verified Linux ROS 2 Jazzy IPC Matrix (`run 53190811844`):** Octulip SHM ZeroCopy `321 ns` p50 (`0` allocs) vs. `iceoryx2 v0.11.0` `1,252–1,292 ns`, `Serialized MutexCopy` `1,863–1,902 ns`, `rmw_zenoh_cpp` `24,296 ns`, `rmw_fastrtps_cpp` `35,582 ns`.
+
 ### Fixed
 - Resolved SonarCloud `CRITICAL` findings (`cpp:S5008` `SpscTulipSupervisor::initialize_in_arena(std::byte*, size_t)` and `cpp:S1186` empty no-op comment in `tla_trace.hpp`).
 - Bumped `SonarSource/sonarqube-scan-action` from `@v5` to `@v6` in `.github/workflows/ci.yml` (Dependabot High Alert #1).

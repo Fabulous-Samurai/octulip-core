@@ -37,7 +37,8 @@ public:
         : capacity_(normalize_capacity(capacity)),
           mask_(capacity_ > 0 ? capacity_ - 1 : 0),
           shift_(capacity_ > 0 ? static_cast<unsigned int>(std::countr_zero(capacity_)) : 0u),
-          slots_(capacity_) {}
+          slots_(capacity_),
+          data_(slots_.data()) {}
 
     SingleHopRing(const SingleHopRing&)            = delete;
     SingleHopRing& operator=(const SingleHopRing&) = delete;
@@ -51,8 +52,8 @@ public:
         const std::uint64_t seq = prod_seq_;
         const std::size_t idx = static_cast<std::size_t>(seq) & mask_;
         const std::uint64_t expected = (seq >> shift_) << 1U;
-        Slot& slot = slots_[idx];
-        if (slot.turn.load(std::memory_order_acquire) != expected) {
+        Slot& slot = data_[idx];
+        if (slot.turn.load(std::memory_order_acquire) != expected) [[unlikely]] {
             return false;
         }
         std::memcpy(slot.payload.data(), &item, sizeof(T));
@@ -68,8 +69,8 @@ public:
         const std::uint64_t seq = cons_seq_;
         const std::size_t idx = static_cast<std::size_t>(seq) & mask_;
         const std::uint64_t expected = ((seq >> shift_) << 1U) + 1ULL;
-        Slot& slot = slots_[idx];
-        if (slot.turn.load(std::memory_order_acquire) != expected) {
+        Slot& slot = data_[idx];
+        if (slot.turn.load(std::memory_order_acquire) != expected) [[unlikely]] {
             return false;
         }
         std::memcpy(&out, slot.payload.data(), sizeof(T));
@@ -100,6 +101,7 @@ private:
     const std::size_t mask_{0};
     const unsigned int shift_{0};
     std::vector<Slot> slots_{};
+    Slot* const data_{nullptr};
     alignas(64) std::uint64_t prod_seq_{0};
     alignas(64) std::uint64_t cons_seq_{0};
 };
