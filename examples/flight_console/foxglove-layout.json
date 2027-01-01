@@ -1,0 +1,78 @@
+{
+  "configById": {
+    "3D!octulip_pose": {
+      "cameraState": {
+        "distance": 12,
+        "perspective": true,
+        "phi": 55,
+        "target": [2, 0, 1.5],
+        "targetOffset": [0, 0, 0],
+        "thetaOffset": 45,
+        "fovy": 45,
+        "near": 0.1,
+        "far": 1000
+      },
+      "followMode": "follow-pose",
+      "scene": {
+        "transforms": {
+          "showLabel": false
+        }
+      },
+      "topics": {
+        "/octulip/foxglove_pose": {
+          "visible": true,
+          "type": "arrow",
+          "axisScale": 0.6
+        }
+      },
+      "layers": {}
+    },
+    "Plot!octulip_metrics": {
+      "paths": [
+        {
+          "value": "/octulip/pose.latency_ns",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/octulip/pose.cross_track_cm",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/octulip/metrics.buffer_shield_hwm_pct",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240
+    },
+    "RawMessages!octulip_events": {
+      "topicPath": "/octulip/events",
+      "diffEnabled": false,
+      "showFullMessageForDiff": false
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "first": "3D!octulip_pose",
+    "second": {
+      "first": "Plot!octulip_metrics",
+      "second": "RawMessages!octulip_events",
+      "direction": "column",
+      "splitPercentage": 55
+    },
+    "direction": "row",
+    "splitPercentage": 55
+  }
+}

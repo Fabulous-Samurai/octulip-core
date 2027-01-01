@@ -178,7 +178,9 @@ private:
 namespace octulip::telemetry {
 
 /// No-op when OCTULIP_ENABLE_TLA_TRACE == 0.
-constexpr void set_tla_trace_actor_id(std::uint32_t) noexcept {}
+constexpr void set_tla_trace_actor_id(std::uint32_t) noexcept {
+    // Intentional no-op when OCTULIP_ENABLE_TLA_TRACE == 0.
+}
 
 /// Returns default thief actor id when OCTULIP_ENABLE_TLA_TRACE == 0.
 [[nodiscard]] constexpr std::uint32_t get_tla_trace_actor_id() noexcept {

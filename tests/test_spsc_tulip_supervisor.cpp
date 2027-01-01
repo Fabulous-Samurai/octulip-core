@@ -39,15 +39,34 @@ TEST(SpscTulipSupervisorTest, UninitializedAndInvalidPoolSafety) {
     EXPECT_FALSE(sup.initialize_in_arena(nullptr, 1024));
 }
 
+TEST(SpscTulipSupervisorTest, RejectsNullUndersizedAndMisalignedArena) {
+    SpscTulipSupervisor sup;
+    constexpr size_t kRequired = POOL_COUNT * 3 * sizeof(BankPayload);
+    alignas(alignof(BankPayload)) std::vector<std::byte> storage(
+        kRequired + alignof(BankPayload) * 2);
+    const auto raw_addr = reinterpret_cast<std::uintptr_t>(storage.data());
+    const size_t pad = (alignof(BankPayload) - (raw_addr % alignof(BankPayload))) %
+                       alignof(BankPayload);
+    std::byte* aligned_buf = storage.data() + pad;
+
+    EXPECT_FALSE(sup.initialize_in_arena(nullptr, 1024));
+    EXPECT_FALSE(sup.initialize_in_arena(aligned_buf, kRequired - 1));
+    EXPECT_FALSE(sup.initialize_in_arena(aligned_buf + 1, kRequired));
+    EXPECT_FALSE(sup.is_arena_backed());
+
+    EXPECT_TRUE(sup.initialize_in_arena(aligned_buf, kRequired));
+    EXPECT_TRUE(sup.is_arena_backed());
+}
+
 TEST(SpscTulipSupervisorTest, ArenaInitAndTooSmallRejection) {
     SpscTulipSupervisor sup;
     constexpr size_t kRequired = POOL_COUNT * 3 * sizeof(BankPayload);
     auto arena = std::make_unique<BankPayload[]>(POOL_COUNT * 3);
 
-    EXPECT_FALSE(sup.initialize_in_arena(arena.get(), kRequired - 1));
+    EXPECT_FALSE(sup.initialize_in_arena(reinterpret_cast<std::byte*>(arena.get()), kRequired - 1));
     EXPECT_FALSE(sup.is_arena_backed());
 
-    ASSERT_TRUE(sup.initialize_in_arena(arena.get(), kRequired));
+    ASSERT_TRUE(sup.initialize_in_arena(reinterpret_cast<std::byte*>(arena.get()), kRequired));
     EXPECT_TRUE(sup.is_arena_backed());
 
     auto* p0 = sup.grant_feed_slot(0);

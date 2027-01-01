@@ -61,3 +61,6 @@ verify/lean4/.lake/
 benchmarks/sector_branch/mujoco/
 *.symphony
 tools/visualizer-pro/assets/*.hdr
+
+# Local Graphify knowledge graph cache
+graphify-out/

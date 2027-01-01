@@ -1110,8 +1110,140 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
 endif()
 
 # ---------------------------------------------------------------------------
-# 9. OPTIONAL EXTENSIONS (v2.3.0: default OFF, zero impact on octulip-core)
+# 9. PUBLIC FLIGHT TELEMETRY & OPTIONAL EXTENSIONS
 # ---------------------------------------------------------------------------
+option(OCTULIP_FLIGHT_TELEMETRY "Build public flight telemetry library, reader, and tests (ADR-0003)" ON)
+if(OCTULIP_FLIGHT_TELEMETRY)
+  add_library(octulip_flight_telemetry INTERFACE)
+  add_library(Octulip::FlightTelemetry ALIAS octulip_flight_telemetry)
+  target_include_directories(octulip_flight_telemetry INTERFACE
+      $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/flight_telemetry>
+      $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+      $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+      $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/octulip/flight_telemetry>
+      $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/octulip>
+      $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+  )
+  target_compile_features(octulip_flight_telemetry INTERFACE cxx_std_26)
+
+  install(TARGETS octulip_flight_telemetry
+      EXPORT OctulipTargets
+      INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+  )
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/flight_console/flight_dump_reader.cpp")
+    add_executable(octulip_flight_dump_reader examples/flight_console/flight_dump_reader.cpp)
+    target_link_libraries(octulip_flight_dump_reader PRIVATE
+        Octulip::FlightTelemetry
+        octulip_compiler_flags
+    )
+    if(DEFINED DUCKDB_LIB AND DUCKDB_LIB AND DEFINED DUCKDB_INCLUDE_DIR AND DUCKDB_INCLUDE_DIR)
+      target_link_libraries(octulip_flight_dump_reader PRIVATE ${DUCKDB_LIB})
+      target_include_directories(octulip_flight_dump_reader PRIVATE ${DUCKDB_INCLUDE_DIR})
+      target_compile_definitions(octulip_flight_dump_reader PRIVATE OCTULIP_FLIGHT_READER_HAS_DUCKDB=1)
+      if(WIN32)
+        get_filename_component(_octulip_duckdb_lib_dir "${DUCKDB_LIB}" DIRECTORY)
+        find_file(OCTULIP_DUCKDB_RUNTIME_DLL
+            NAMES libduckdb.dll duckdb.dll
+            HINTS
+                "${_octulip_duckdb_lib_dir}/../bin"
+                "${_octulip_duckdb_lib_dir}"
+                "$ENV{USERPROFILE}/.local/duckdb/bin"
+                "$ENV{USERPROFILE}/.local/duckdb/lib"
+            NO_DEFAULT_PATH
+        )
+        if(OCTULIP_DUCKDB_RUNTIME_DLL)
+          add_custom_command(TARGET octulip_flight_dump_reader POST_BUILD
+              COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                  "${OCTULIP_DUCKDB_RUNTIME_DLL}"
+                  "$<TARGET_FILE_DIR:octulip_flight_dump_reader>"
+              VERBATIM
+          )
+        endif()
+      endif()
+    endif()
+  endif()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/flight_console/flight_console_server.cpp")
+    add_executable(octulip_flight_console examples/flight_console/flight_console_server.cpp)
+    target_link_libraries(octulip_flight_console PRIVATE
+        Octulip::FlightTelemetry
+        octulip_compiler_flags
+    )
+    if(WIN32)
+      target_link_libraries(octulip_flight_console PRIVATE ws2_32)
+    else()
+      target_link_libraries(octulip_flight_console PRIVATE pthread)
+    endif()
+  endif()
+
+  if(BUILD_TESTING AND GTest_FOUND)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_flight_telemetry.cpp")
+      add_executable(test_flight_telemetry tests/test_flight_telemetry.cpp)
+      target_link_libraries(test_flight_telemetry PRIVATE
+          Octulip::FlightTelemetry
+          octulip_compiler_flags
+          GTest::gtest
+          GTest::gtest_main
+      )
+      add_test(NAME FlightTelemetry COMMAND test_flight_telemetry)
+      set_tests_properties(FlightTelemetry PROPERTIES LABELS "fast;telemetry")
+    endif()
+
+    if(TARGET octulip_flight_console AND TARGET octulip_flight_dump_reader AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_flight_console_e2e.cpp")
+      add_executable(test_flight_console_e2e tests/test_flight_console_e2e.cpp)
+      target_link_libraries(test_flight_console_e2e PRIVATE
+          Octulip::FlightTelemetry
+          octulip_compiler_flags
+          GTest::gtest
+          GTest::gtest_main
+      )
+      target_compile_definitions(test_flight_console_e2e PRIVATE
+          OCTULIP_FLIGHT_CONSOLE_BIN="$<TARGET_FILE:octulip_flight_console>"
+          OCTULIP_FLIGHT_READER_BIN="$<TARGET_FILE:octulip_flight_dump_reader>"
+          OCTULIP_FLIGHT_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/flight_console"
+      )
+      if(WIN32)
+        target_link_libraries(test_flight_console_e2e PRIVATE ws2_32)
+      else()
+        target_link_libraries(test_flight_console_e2e PRIVATE pthread)
+      endif()
+      add_dependencies(test_flight_console_e2e octulip_flight_console octulip_flight_dump_reader)
+      add_test(NAME FlightConsoleE2E COMMAND test_flight_console_e2e)
+      set_tests_properties(FlightConsoleE2E PROPERTIES LABELS "fast;telemetry")
+    endif()
+
+    if(TARGET octulip_flight_dump_reader AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_flight_dump_reader.cpp")
+      add_executable(test_flight_dump_reader tests/test_flight_dump_reader.cpp)
+      target_link_libraries(test_flight_dump_reader PRIVATE
+          Octulip::FlightTelemetry
+          octulip_compiler_flags
+          GTest::gtest
+          GTest::gtest_main
+      )
+      target_compile_definitions(test_flight_dump_reader PRIVATE
+          OCTULIP_FLIGHT_READER_BIN="$<TARGET_FILE:octulip_flight_dump_reader>"
+      )
+      if(DEFINED DUCKDB_LIB AND DUCKDB_LIB AND DEFINED DUCKDB_INCLUDE_DIR AND DUCKDB_INCLUDE_DIR)
+        target_link_libraries(test_flight_dump_reader PRIVATE ${DUCKDB_LIB})
+        target_include_directories(test_flight_dump_reader PRIVATE ${DUCKDB_INCLUDE_DIR})
+        target_compile_definitions(test_flight_dump_reader PRIVATE OCTULIP_FLIGHT_READER_HAS_DUCKDB=1)
+      endif()
+      add_dependencies(test_flight_dump_reader octulip_flight_dump_reader)
+      if(WIN32 AND DEFINED OCTULIP_DUCKDB_RUNTIME_DLL AND OCTULIP_DUCKDB_RUNTIME_DLL)
+        add_custom_command(TARGET test_flight_dump_reader POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${OCTULIP_DUCKDB_RUNTIME_DLL}"
+                "$<TARGET_FILE_DIR:test_flight_dump_reader>"
+            VERBATIM
+        )
+      endif()
+      add_test(NAME FlightDumpReaderIntegrity COMMAND test_flight_dump_reader)
+      set_tests_properties(FlightDumpReaderIntegrity PROPERTIES LABELS "fast;telemetry")
+    endif()
+  endif()
+endif()
+
 include(CMakeDependentOption)
 option(OCTULIP_EXT_FLIGHT_TELEMETRY "Build optional flight telemetry extension" OFF)
 cmake_dependent_option(

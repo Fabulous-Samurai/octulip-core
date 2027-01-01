@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0D1014" id="meta-theme-color">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230D1014'/%3E%3Cpolygon points='8,2 13,5 13,11 8,14 3,11 3,5' fill='none' stroke='%2322A06B' stroke-width='1.6'/%3E%3Ccircle cx='8' cy='8' r='2' fill='%2322A06B'/%3E%3C/svg%3E">
+  <title>Octulip — Flight-Test Console</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- Astro UXDS 6-Level Inline SVG Status Shape Sprite -->
+  <svg width="0" height="0" class="sr-only" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="ico-st-normal" viewBox="0 0 12 12">
+        <circle cx="6" cy="6" r="4.4" fill="currentColor"/>
+      </symbol>
+      <symbol id="ico-st-standby" viewBox="0 0 12 12">
+        <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      </symbol>
+      <symbol id="ico-st-caution" viewBox="0 0 12 12">
+        <polygon points="6,1 11,6 6,11 1,6" fill="currentColor"/>
+      </symbol>
+      <symbol id="ico-st-serious" viewBox="0 0 12 12">
+        <polygon points="6,1.2 11.2,10.5 0.8,10.5" fill="currentColor"/>
+      </symbol>
+      <symbol id="ico-st-critical" viewBox="0 0 12 12">
+        <polygon points="4,1 8,1 11,4 11,8 8,11 4,11 1,8 1,4" fill="currentColor"/>
+      </symbol>
+      <symbol id="ico-st-off" viewBox="0 0 12 12">
+        <line x1="1.5" y1="6" x2="10.5" y2="6" stroke="currentColor" stroke-width="2" stroke-linecap="square"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <a class="skip-link" href="#main-content">Skip to telemetry console</a>
+  <div class="sr-only" id="sr-announcer" aria-live="polite" aria-atomic="true"></div>
+
+  <div class="c2-shell">
+    <!-- Top Bar (44px) -->
+    <header class="c2-topbar" role="banner">
+      <div class="c2-brand">
+        <button type="button" class="c2-icon-btn" id="tree-toggle" aria-expanded="true" aria-controls="subsystem-tree" aria-label="Toggle subsystem tree" title="Toggle Subsystem Tree">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        </button>
+        <span class="c2-title" translate="no">OCTULIP FLIGHT-TEST CONSOLE</span>
+        <span class="st-badge" id="conn-badge" data-status="off" role="status" aria-label="Operational link status">
+          <svg class="st-ico" aria-hidden="true"><use id="conn-ico-use" href="#ico-st-off"/></svg>
+          <span id="conn-label">OFF · NO LINK</span>
+        </span>
+        <span class="c2-ver mono" translate="no">v2.6</span>
+        <span class="c2-chip mono" translate="no"><strong>1.0&nbsp;ms</strong> DEADLINE</span>
+      </div>
+
+      <div class="c2-top-actions">
+        <span class="c2-clock mono" id="top-clock">T+00:00:00.000 · TICK <strong id="top-tick">—</strong></span>
+        <button type="button" class="c2-btn" id="pause-btn" aria-pressed="false" title="Pause or Resume stream (Space)">
+          <span class="c2-kbd mono">Space</span>
+          <span id="pause-label">PAUSE</span>
+        </button>
+        <div class="theme-seg" role="group" aria-label="Color theme">
+          <button type="button" class="theme-opt" id="theme-light-btn" aria-pressed="false" aria-label="Light theme" title="Light theme">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>
+          </button>
+          <button type="button" class="theme-opt" id="theme-dark-btn" aria-pressed="true" aria-label="Dark theme" title="Dark theme">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.9 10.2A5.3 5.3 0 0 1 5.8 3.1a5.3 5.3 0 1 0 7.1 7.1Z"/></svg>
+          </button>
+        </div>
+        <button type="button" class="c2-btn" id="drawer-toggle" aria-expanded="false" aria-controls="postmortem-drawer">
+          POST-MORTEM
+          <span class="pm-ready-dot" id="pm-ready-badge" hidden>OK</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Body: Collapsible 200px Sidebar + Workspace -->
+    <div class="c2-body" id="c2-body">
+      <aside class="c2-tree" id="subsystem-tree" aria-label="Subsystems and fault injection">
+        <div class="tree-top-head">▾ SUBSYSTEMS</div>
+
+        <div class="tree-scroll">
+          <section class="tree-group" aria-label="Hot Plane">
+            <div class="tree-head">Hot Plane <span class="tree-head-sub">(Core)</span></div>
+            <div class="tree-item">
+              <span class="tree-name">SpscTulip P0</span>
+              <span class="tree-right">
+                <span class="tree-val mono" id="tree-p0-val">—</span>
+                <span class="st-wrap" data-status="off" id="tree-p0-st"><svg class="st-ico" aria-hidden="true"><use href="#ico-st-off"/></svg></span>
+              </span>
+            </div>
+            <div class="tree-item">
+              <span class="tree-name">SpscTulip P1</span>
+              <span class="tree-right">
+                <span class="st-wrap" data-status="off" id="tree-p1-st"><svg class="st-ico" aria-hidden="true"><use href="#ico-st-off"/></svg></span>
+              </span>
+            </div>
+            <div class="tree-item">
+              <span class="tree-name">SpscTulip P2–P7</span>
+              <span class="tree-right">
+                <span class="st-wrap" data-status="off" id="tree-p27-st"><svg class="st-ico" aria-hidden="true"><use href="#ico-st-off"/></svg></span>
+              </span>
+            </div>
+            <div class="tree-item">
+              <span class="tree-name">Recorder 64B</span>
+              <span class="tree-right">
+                <span class="tree-pill" id="tree-rec-pill" data-status="off">OFF</span>
+              </span>
+            </div>
+          </section>
+
+          <section class="tree-group" aria-label="Cold Plane">
+            <div class="tree-head">Cold Plane <span class="tree-head-sub">(IPC)</span></div>
+            <div class="tree-item">
+              <span class="tree-name">Shield</span>
+              <span class="tree-right">
+                <span class="tree-pill" id="tree-shield-pill" data-status="off">OFF</span>
+              </span>
+            </div>
+            <div class="tree-item">
+              <span class="tree-name">Dump Reader</span>
+              <span class="tree-right">
+                <span class="tree-pill" id="tree-dump-pill" data-status="off">IDLE</span>
+              </span>
+            </div>
+          </section>
+
+          <section class="tree-group" aria-label="Baseline">
+            <div class="tree-head">Baseline <span class="tree-head-sub">(Octahedral)</span></div>
+            <div class="tree-item">
+              <span class="tree-name">Ghost Mutex</span>
+              <span class="tree-right">
+                <span class="tree-val mono" id="tree-ghost-val">—</span>
+                <span class="st-wrap" data-status="off" id="tree-ghost-st"><svg class="st-ico" aria-hidden="true"><use href="#ico-st-off"/></svg></span>
+              </span>
+            </div>
+          </section>
+
+          <section class="tree-group" aria-label="Fault Injection">
+            <div class="tree-head">Fault Injection</div>
+            <div class="fault-row">
+              <label for="chaos-heap-churn" class="fault-label">Heap Churn</label>
+              <button type="button" class="c2-switch" id="chaos-heap-churn" role="switch" aria-checked="false" data-target="heap_churn">
+                <span class="c2-switch-thumb" aria-hidden="true"></span>
+              </button>
+            </div>
+            <div class="fault-row">
+              <label for="chaos-io-sat" class="fault-label">I/O Saturation</label>
+              <button type="button" class="c2-switch" id="chaos-io-sat" role="switch" aria-checked="false" data-target="io_saturation">
+                <span class="c2-switch-thumb" aria-hidden="true"></span>
+              </button>
+            </div>
+            <div class="fault-row">
+              <label for="chaos-wind" class="fault-label">Wind Impulse</label>
+              <button type="button" class="c2-switch" id="chaos-wind" role="switch" aria-checked="false" data-target="wind_impulse">
+                <span class="c2-switch-thumb" aria-hidden="true"></span>
+              </button>
+            </div>
+            <div class="sigsegv-row">
+              <span class="fault-label">SIGSEGV</span>
+              <button type="button" class="sigsegv-btn" id="chaos-sigsegv" data-armed="false">ARM</button>
+            </div>
+            <div class="fault-actions">
+              <button type="button" class="c2-btn c2-btn-xs c2-btn-quiet" id="chaos-cancel-crash" hidden>Cancel</button>
+            </div>
+            <div class="fault-status mono" id="chaos-feedback">—</div>
+          </section>
+        </div>
+
+        <div class="tree-footer mono" id="ws-footer" data-status="off">
+          <span class="tree-ws-url" id="ws-url-text">ws://—/ws</span>
+          <span class="tree-ws-state" id="ws-state-text">(OFF · NO LINK)</span>
+        </div>
+      </aside>
+
+      <!-- Main Workspace -->
+      <main id="main-content" class="c2-main" tabindex="-1">
+        <!-- Unified 5-Cell KPI Bar -->
+        <section class="kpi-bar" aria-label="Live operational metrics">
+          <article class="kpi-cell" id="kpi-card-oct" data-status="off">
+            <span class="kpi-label">p50 Latency</span>
+            <div class="kpi-val mono"><span id="kpi-p50">—</span></div>
+            <span class="kpi-sub mono">max 1.0 ms · Ghost: <strong id="kpi-ghost-sub">—</strong></span>
+          </article>
+
+          <article class="kpi-cell" id="kpi-card-budget" data-status="off">
+            <span class="kpi-label">Deadline Budget</span>
+            <div class="kpi-val mono"><span id="budget-pct">—</span> <span class="kpi-unit" id="budget-mode">NO LINK</span></div>
+            <div class="budget-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="budget-bar-wrap" aria-label="Deadline budget remaining">
+              <div class="budget-fill" id="budget-fill"></div>
+            </div>
+            <span class="kpi-sub mono" id="budget-used-sub">— used</span>
+          </article>
+
+          <article class="kpi-cell" id="kpi-card-dev" data-status="off">
+            <span class="kpi-label">XYZ Deviation</span>
+            <div class="kpi-val mono"><span id="hud-deviation">—</span></div>
+            <span class="kpi-sub mono" id="hud-pos">ΔX — · ΔY — · ΔZ —</span>
+          </article>
+
+          <article class="kpi-cell" id="kpi-card-tick" data-status="off">
+            <span class="kpi-label">Tick Count</span>
+            <div class="kpi-val mono"><span id="hud-tick">—</span></div>
+            <span class="kpi-sub mono">jitter: <strong id="kpi-jitter">—</strong></span>
+          </article>
+
+          <article class="kpi-cell" id="kpi-card-shield" data-status="off">
+            <span class="kpi-label">Shield Status</span>
+            <div class="kpi-val mono kpi-shield-val"><span id="kpi-shield-text">—</span></div>
+            <span class="kpi-sub mono"><strong id="hud-oct-missed">—</strong> Oct / <strong id="hud-ghost-missed">—</strong> Ghost miss</span>
+          </article>
+        </section>
+
+        <!-- Center Split: Flight Dynamics & HIL Trajectory + Streaming Latency Oscilloscope -->
+        <div class="center-split">
+          <section class="c2-card" aria-labelledby="viewport-heading">
+            <div class="card-head">
+              <h2 id="viewport-heading" class="card-title">Flight Dynamics &amp; HIL Trajectory</h2>
+            </div>
+            <div class="plot-well">
+              <canvas id="quadrotor-canvas" role="img" aria-label="OpenBridge pitch ladder, roll compass dial, and isometric 3D quadrotor trajectory viewport"></canvas>
+            </div>
+            <div class="card-foot mono" id="att-readout">
+              <span>P: <strong>—</strong></span>
+              <span>R: <strong>—</strong></span>
+              <span>Y: <strong>—</strong></span>
+              <span>ALT: <strong>—</strong></span>
+              <span class="foot-right">Q<sub>3</sub>: <strong id="q3-edge-label">—</strong></span>
+            </div>
+          </section>
+
+          <section class="c2-card" aria-labelledby="scope-heading">
+            <div class="card-head">
+              <h2 id="scope-heading" class="card-title">Streaming Latency Oscilloscope</h2>
+            </div>
+            <div class="scope-ctrl-bar">
+              <div class="scope-ctrl-left">
+                <div class="seg-group" role="group" aria-label="Oscilloscope vertical scale">
+                  <button type="button" class="seg-btn" id="scale-log-btn" aria-pressed="true">LOG10</button>
+                  <button type="button" class="seg-btn" id="scale-lin-btn" aria-pressed="false">LINEAR</button>
+                </div>
+                <div class="seg-group" role="group" aria-label="Oscilloscope sample window">
+                  <button type="button" class="seg-btn win-btn" data-window="60" aria-pressed="false">60</button>
+                  <button type="button" class="seg-btn win-btn" data-window="120" aria-pressed="false">120</button>
+                  <button type="button" class="seg-btn win-btn" data-window="240" aria-pressed="true">240</button>
+                </div>
+              </div>
+              <div class="panel-legend mono">
+                <span>CHANNELS:</span>
+                <span class="leg-item leg-oct">OCTULIP</span>
+                <span>·</span>
+                <span class="leg-item leg-ghost">GHOST</span>
+              </div>
+            </div>
+            <div class="plot-well">
+              <canvas id="scope-canvas" role="img" aria-label="Streaming rolling latency oscilloscope with 1.0 millisecond critical deadline line"></canvas>
+            </div>
+            <div class="card-foot mono">
+              <span>p50: <strong id="kpi-p50-foot">—</strong></span>
+              <span>·</span>
+              <span>p99: <strong id="kpi-p99-foot">—</strong></span>
+              <span>·</span>
+              <span>p99.9: <strong id="kpi-p999-foot">—</strong></span>
+              <span>·</span>
+              <span>max: <strong id="kpi-max">—</strong></span>
+              <span class="foot-right" id="scope-count">0 samples</span>
+            </div>
+          </section>
+        </div>
+
+        <!-- Bottom: Event & Telemetry Log Card -->
+        <section class="c2-card" aria-labelledby="log-heading">
+          <div class="table-toolbar">
+            <h2 id="log-heading" class="card-title">EVENT &amp; TELEMETRY LOG</h2>
+            <div class="toolbar-right">
+              <button type="button" class="c2-btn c2-btn-xs" id="autoscroll-btn" aria-pressed="true">auto-scroll</button>
+              <label for="log-search" class="sr-only">Search event and telemetry log</label>
+              <input id="log-search" type="search" class="c2-input mono" placeholder="Search…" autocomplete="off" spellcheck="false">
+              <div class="filter-bar" role="group" aria-label="Filter telemetry by severity">
+                <button type="button" class="flt-chip active" data-filter="ALL" aria-pressed="true">ALL</button>
+                <button type="button" class="flt-chip" data-filter="NORMAL" data-status="normal" aria-pressed="false">
+                  <svg class="st-ico" aria-hidden="true"><use href="#ico-st-normal"/></svg>NORM
+                </button>
+                <button type="button" class="flt-chip" data-filter="STANDBY" data-status="standby" aria-pressed="false">
+                  <svg class="st-ico" aria-hidden="true"><use href="#ico-st-standby"/></svg>STBY
+                </button>
+                <button type="button" class="flt-chip" data-filter="CAUTION" data-status="caution" aria-pressed="false">
+                  <svg class="st-ico" aria-hidden="true"><use href="#ico-st-caution"/></svg>CAUT
+                </button>
+                <button type="button" class="flt-chip" data-filter="SERIOUS" data-status="serious" aria-pressed="false">
+                  <svg class="st-ico" aria-hidden="true"><use href="#ico-st-serious"/></svg>SER
+                </button>
+                <button type="button" class="flt-chip" data-filter="CRITICAL" data-status="critical" aria-pressed="false">
+                  <svg class="st-ico" aria-hidden="true"><use href="#ico-st-critical"/></svg>CRIT
+                </button>
+                <button type="button" class="flt-chip" data-filter="OFF" data-status="off" aria-pressed="false">
+                  <svg class="st-ico" aria-hidden="true"><use href="#ico-st-off"/></svg>OFF
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="c2-table mono">
+              <thead>
+                <tr>
+                  <th scope="col">Tick</th>
+                  <th scope="col">Level</th>
+                  <th scope="col">Subsystem</th>
+                  <th scope="col" class="num">Octulip</th>
+                  <th scope="col" class="num">Ghost</th>
+                  <th scope="col">Event / Telemetry Message</th>
+                  <th scope="col" class="num">Timestamp</th>
+                </tr>
+              </thead>
+              <tbody id="log-tbody">
+                <tr class="empty-row">
+                  <td colspan="7">No live telemetry frames received yet — awaiting WebSocket stream…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Slide-Over Overlay Post-Mortem Black-Box Drawer -->
+  <div class="c2-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="c2-drawer" id="postmortem-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-head">
+      <div class="drawer-title-row">
+        <h2 id="drawer-title" class="card-title">Post-Mortem Black-Box</h2>
+        <span class="st-badge" id="pm-status-badge" data-status="off">
+          <svg class="st-ico" aria-hidden="true"><use id="pm-ico-use" href="#ico-st-off"/></svg>
+          <span id="pm-status-text">NONE</span>
+        </span>
+      </div>
+      <div class="drawer-actions">
+        <button type="button" class="c2-btn c2-btn-xs" id="pm-refresh-btn">Refresh</button>
+        <button type="button" class="c2-btn c2-btn-xs c2-btn-quiet" id="pm-close-btn" aria-label="Close Post-Mortem drawer">Close</button>
+      </div>
+    </div>
+
+    <div class="drawer-body">
+      <p class="drawer-empty" id="pm-empty">No black-box dump captured yet. Click <strong>ARM</strong> and confirm <strong>SIGSEGV</strong> in Fault Injection to capture a verified FNV-1a64 flight dump.</p>
+
+      <div class="pm-details" id="pm-details" hidden>
+        <div class="digest-box">
+          <span class="tile-lbl">FNV-1a64 Digest</span>
+          <div class="digest-row">
+            <code class="digest-val mono" id="pm-fnv">—</code>
+            <button type="button" class="c2-btn c2-btn-xs" id="pm-copy-fnv">Copy</button>
+          </div>
+        </div>
+
+        <div class="pm-tiles">
+          <div class="pm-tile"><span class="tile-lbl">Chunks (Valid / Total)</span><span class="tile-val mono" id="pm-chunks">—</span></div>
+          <div class="pm-tile"><span class="tile-lbl">Records (Valid / Bad)</span><span class="tile-val mono" id="pm-records">—</span></div>
+          <div class="pm-tile"><span class="tile-lbl">Corrupt Chunks</span><span class="tile-val mono" id="pm-corrupt">—</span></div>
+          <div class="pm-tile"><span class="tile-lbl">Run ID</span><span class="tile-val mono" id="pm-run-id">—</span></div>
+        </div>
+
+        <section class="scrubber-box" aria-labelledby="scrubber-heading">
+          <div class="scrubber-head">
+            <h3 id="scrubber-heading" class="sec-lbl">Pre-Crash Timeline Scrubber</h3>
+            <span class="mono muted-sm" id="scrubber-count">0 samples</span>
+          </div>
+          <label for="scrubber-range" class="sr-only">Scrub pre-crash telemetry sample</label>
+          <input type="range" class="c2-range" id="scrubber-range" min="0" max="0" value="0">
+          <div class="sample-grid mono">
+            <div><span class="s-lbl">SEQ</span><span id="sc-seq">—</span></div>
+            <div><span class="s-lbl">OFFSET <span class="unit-no-case">(µs)</span></span><span id="sc-offset">—</span></div>
+            <div><span class="s-lbl">LATENCY</span><span id="sc-lat">—</span></div>
+            <div><span class="s-lbl">CROSS-TRACK</span><span id="sc-err">—</span></div>
+            <div><span class="s-lbl">POSITION <span class="unit-no-case">(m)</span></span><span id="sc-pos">—</span></div>
+            <div><span class="s-lbl">SPEED <span class="unit-no-case">(m/s)</span></span><span id="sc-speed">—</span></div>
+            <div><span class="s-lbl">Q<sub>3</sub> EDGE MASK</span><span id="sc-q3">—</span></div>
+            <div><span class="s-lbl">FLAGS</span><span id="sc-flags">—</span></div>
+          </div>
+        </section>
+
+        <section class="artifacts-box" aria-labelledby="artifacts-heading">
+          <h3 id="artifacts-heading" class="sec-lbl">Export Artifacts</h3>
+          <a class="artifact-row" href="/api/artifact/mcap" download="trace.mcap">
+            <span class="artifact-name mono">trace.mcap</span>
+            <span class="artifact-meta">MCAP v0 · Foxglove / Lichtblick</span>
+          </a>
+          <a class="artifact-row" href="/api/artifact/pftrace" download="trace.pftrace">
+            <span class="artifact-name mono">trace.pftrace</span>
+            <span class="artifact-meta">Perfetto TracePacket</span>
+          </a>
+          <a class="artifact-row" href="/api/artifact/layout" download="foxglove-layout.json">
+            <span class="artifact-name mono">foxglove-layout.json</span>
+            <span class="artifact-meta">Pre-built 3D &amp; Plot Layout</span>
+          </a>
+          <a class="artifact-row" href="/api/artifact/bin" download="flight_dump.bin">
+            <span class="artifact-name mono">flight_dump.bin</span>
+            <span class="artifact-meta">Raw FNV-1a64 Black-Box Binary</span>
+          </a>
+        </section>
+      </div>
+    </div>
+  </aside>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

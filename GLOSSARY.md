@@ -54,6 +54,18 @@ _Avoid_: Log line, metric event
 A crash-safe, checksummed binary capture of buffered **Telemetry Samples** organized into independently verifiable chunks for partial post-mortem recovery.
 _Avoid_: Core dump, trace log
 
+**Flight-Test Console**:
+The zero-dependency engineering interface that renders live **Hot Plane** latency, deadline margins, and post-mortem **Flight Dump** forensics for hardware-in-the-loop verification.
+_Avoid_: Visualizer, demo dashboard, game UI
+
+**Chaos Switchboard**:
+The live fault-injection control panel that triggers real memory churn, background I/O saturation, physical disturbances, and isolated worker crashes to test determinism under stress.
+_Avoid_: Simulation knobs, stress slider, mock fault
+
+**Ghost Baseline**:
+The transparent reference trajectory of a non-deterministic baseline controller overlaid onto the same physical timeline to expose divergence caused by deadline misses.
+_Avoid_: Rival drone, race opponent, shadow clone
+
 ## Distribution & Verification
 
 **Open-Core Boundary**:

@@ -55,7 +55,7 @@ Octulip is **not** a general-purpose `malloc` replacement. It does not compete o
 
 ---
 
-## Measured Performance (v2.0.x – v2.4.1)
+## Measured Performance (v2.0.x – v2.5)
 
 **Platform & Methodology:** Intel Core Ultra 7 255U (Arrow Lake-U hybrid: P-cores + E-cores + LPE-cores, TSC = 3.264 GHz), Windows 11 bare-metal, Clang 23.1.5 (`-std=c++26 -O3 -march=native`). Timing: serialized `RDTSCP + LFENCE` (cycle-based, `DoNotOptimize` barriers); hardware microarchitectural counters collected via **Intel VTune Profiler 2026.2 (`uarch-exploration`)**. Historical `v2.0.x–v2.4.0` sector baselines are preserved alongside `v2.4.1` verification and open-core packaging.
 
@@ -140,6 +140,17 @@ Measured on Windows 11 bare-metal (`clang++ -std=c++26 -O3 -maes -mpclmul -mavx2
 
 > [!NOTE]
 > Uncontended single-thread `Seqlock` cost shifted slightly (`pub 1.00–1.11 → 1.35–2.01 ns`, `rd 0.60–0.75 → 1.17–1.75 ns`), while cross-core `1W-2R` contention improved by an order of magnitude due to single-cache-line coherence transfer. All four optimizations passed Windows GTest (`TieredMemory`, `WorkStealing`, `CoverageGaps`, `sprint2_supervisor_tests`) and Debian WSL2 Clang `TSan` with zero races and zero torn reads.
+
+### 4c. Core v2.5 RMW-Free Primitives & Tail-Latency Benchmarks
+
+| Primitive / Mode | Platform | Key Measured Results | Notes |
+| :--- | :--- | :--- | :--- |
+| **`SpscTulipSupervisor`** (`0-CAS`, RMW-free) | Windows 11 bare-metal | `p50=21 ns`, `p99.9=38 ns`, `19.87 Mcyc/s` (1T) | `MultiOwner` Q3 retained: `51 ns` |
+| **`SpscTulipSupervisor`** (`0-CAS`, RMW-free) | WSL2 Linux | `p50=25 ns`, `p99.9=102 ns`, `17.96 Mcyc/s` (1T) | `MultiOwner` Q3 retained: `68 ns` |
+| **`SingleHopRing<T>`** (56B inline-turn SPSC) | WSL2 Linux | `p50=53 ns` vs `rigtorp::SPSCQueue v1.1` `103 ns`; `stream=335.10` vs `282.69 Mops/s` | Zero-copy inline turn |
+| **`SingleHopRing<T>`** (56B inline-turn SPSC) | Windows P→E (`10/2`) | `p50=80 ns` vs `rigtorp::SPSCQueue v1.1` `120 ns` | Cross-cluster P→E |
+| **`Seqlock`** (`1W-2R`) | Windows 11 bare-metal | `p99.99=281 ns` vs `std::mutex` `35,711 ns` | Single-line 64B layout |
+| **`Seqlock`** (`1W-2R`) | WSL2 Linux | `p99.99=314 ns` vs `std::mutex` `32,687 ns` | Single-line 64B layout |
 
 ### 5. Zero-Overhead Tracy Profiler E2E & Windows Userspace Max-Perf
 
@@ -230,7 +241,7 @@ Continuous validation runs on GitHub Actions (`.github/workflows/ci.yml` on ever
 | `Linux ARM64 (FlightTelemetry OFF/ON)` | `ubuntu-24.04-arm` (Clang, Release) | Full `ctest -LE wcet` matrix on native `aarch64` | ✅ PASS (`ci.yml`) |
 | `TLA+ / TLC2 Model Checking` | `ubuntu-latest` (OpenJDK + `tla2tools.jar`) | All 6 positive models (`exit 0`) + `ChaseLevBuggy` negative control (`exit 12`) | ✅ Automated (`ci.yml`) |
 | `Lean 4 Machine-Checked Core Proofs` | `ubuntu-latest` (Lean `v4.37.1`, `lake build`) | 9 pure-stdlib modules, 38 theorems, `0 sorry`/`axiom` (`23/23` jobs) | ✅ PASS (`ci.yml`) |
-| `GenMC (RC11 v0.20.0)` | `ubuntu-24.04` (`genmc -rc11`) | `Seqlock<56B>`, `SpscRing`, `ChaseLevDeque` (caught `pop()` `P0982R1`, `10` exec / `0.15 s`) | ✅ PASS (`genmc.yml`) |
+| `GenMC (RC11 v0.20.0)` | `ubuntu-24.04` (`genmc -rc11`) | `5/5` drivers: `Seqlock<56B>`, `SpscRing`, `ChaseLevDeque` (`pop()` `P0982R1`), `spsc_tulip` (`42,986` execs), `single_hop` (`50` execs) | ✅ PASS (`genmc.yml`) |
 | `fetchcontent-header-only` / `install-smoke` | `ubuntu-latest` (`OCTULIP_HEADER_ONLY=ON`) | Zero-dep `Octulip::octulip_core` `FetchContent` + `find_package(Octulip)` (`license_manager.hpp` excluded) | ✅ PASS (`ci.yml`) |
 | `SonarCloud` | `ubuntu-latest` (Clang + per-binary `llvm-cov`) | **`Quality Gate: OK`**, **`95.5%` line coverage** (`.github/scripts/merge_llvm_cov.py`, commit `be174e0`) | ✅ PASS (`ci.yml`) |
 | **ARM64 Soak (`Release-O3`, `30s/stage`)** | `ubuntu-24.04-arm` (ARM **Neoverse-N2**, 2 vCPU) | `soak_arm64_weak_memory` ([run `52257540737`](https://github.com/Fabulous-Samurai/octulip/actions/runs/52257540737), commit `a18c465f`) | ✅ **4/4 PASS** |
@@ -458,7 +469,8 @@ cmake --build build --target soak_arm64_weak_memory --parallel
 
 ## Future Work & Roadmap
 
-* **Bare-Metal `PREEMPT_RT` Linux & Long-Run ARM64:** Non-virtualized multi-socket ARM64 and `PREEMPT_RT` Linux tail-latency characterization.
+* **Bare-Metal `PREEMPT_RT` Linux & Long-Run ARM64:** Non-virtualized multi-socket ARM64 and `PREEMPT_RT` Linux tail-latency characterization via the `benchmarks/preempt_rt/run_preempt_rt_suite.sh` bare-metal harness.
+* **Architecture Decisions:** Concurrent-boundary `std::atomic` retention and memory-ordering policy are documented in `ADR-0002` and `ADR-0003`.
 * **Security & ABI Hardening:** Ed25519 v2 licensing hardening (private commercial builds) and `IGpuInterop` C-ABI contract.
 * **Next-Generation Hybrid Neuro-Symbolic Engine (Mamba-3 0.4B + RWKV-7 0.4B & CPN):** Constant-memory recurrent architecture orchestrated via Colored Petri Nets (CPN) for formal token-level routing and resource-safe execution over Octulip's zero-allocation arena.
 * **Heterogeneous Accelerator & TPU Offload:** Extending Octulip's zero-copy petal handoff and asynchronous ring topology to support TPU execution pipelines alongside host CPU/SIMD workers.
@@ -467,6 +479,7 @@ cmake --build build --target soak_arm64_weak_memory --parallel
 
 ## Version History
 
+* **v2.5 — "RMW-Free SpscTulipSupervisor, SingleHopRing & GenMC 5/5":** Added `0-CAS` RMW-free `SpscTulipSupervisor` (Windows `p50=21 ns`, `p99.9=38 ns`, `19.87 Mcyc/s` 1T; WSL2 Linux `p50=25 ns`, `p99.9=102 ns`, `17.96 Mcyc/s` 1T; `MultiOwner` Q3 retained at `51 ns` Win / `68 ns` Linux) and `SingleHopRing<T>` 56B inline-turn SPSC (vs `rigtorp::SPSCQueue v1.1`: WSL2 Linux `p50=53 ns` vs `103 ns`, `stream=335.10` vs `282.69 Mops/s`; Windows P→E `10/2` `p50=80 ns` vs `120 ns`); recorded `Seqlock` `1W-2R` tail latency (`p99.99=281 ns` vs `35,711 ns` Win; `314 ns` vs `32,687 ns` WSL2 Linux); expanded `GenMC v0.20.0 -rc11` verification to `5/5` drivers (`spsc_tulip` `42,986` execs, `single_hop` `50` execs); added bare-metal `benchmarks/preempt_rt/run_preempt_rt_suite.sh` harness and `ADR-0002` / `ADR-0003` architecture notes; hardened `SpscTulipSupervisor::initialize_in_arena(std::byte*, size_t)` with `BankPayload` alignment validation.
 * **v2.4.0 — "Dual-Repo Open-Core Release, Lean 4 Proofs & Production Black-Box Telemetry":** Split public `octulip-core` and private `octulip` monorepo with 14/14 green CI jobs (Linux ASan+UBSan/TSan, ARM64 `FlightTelemetry ON/OFF`, TLC2, Lean 4, `install-smoke`, SonarCloud); added 9 pure-stdlib Lean 4 core proof modules (38 theorems, `0 sorry`) and cross-process SHM IPC (`include/ipc/`); fixed `HardenedCodec` (2-round CTR + `128→64` XOR fold, `28.96 ns/cell`, 48/48 tamper rejection), `ChaseLevDeque` default heap (`256 KiB/worker`), `WorkStealingRuntime::wait_idle()` ARM64 quiescence, `CMakeLists.txt` install layout (`OCTULIP_ENABLE_NATIVE_ARCH=OFF`), and `octulip_mujoco_race_server` headless `--dump` pipeline; upgraded `octulip-ext-flight-telemetry` with an overwrite black-box ring buffer, direct `CrashDumper` signal-safe dump + `fsync`/`FlushFileBuffers`, and calibrated `tsc_freq_hz` header timestamps.
 * **v2.4 — "IEEE Paper Sources, Offline Flight Dump Reader & Unified Hub":** Added split reproducible paper sources (`paper/main.typ` + 30-entry `paper/references.bib`); added standalone `octulip_flight_dump_reader` CLI (`CSV` / 5-table `DuckDB` / `ZSTD Parquet`) with deterministic integrity tests (`normal`, `truncated tail`, `bit-flip`, `bad header`); added `3d-server` alias and multi-build fallback paths in `octulip_hub`; added `eval_linucb_shadow.py` offline shadow-mode baseline (`run_id` split) and `cargo_state` single-source-of-truth `ASOF LEFT JOIN` verification.
 * **v2.3.0+ — "Flight Telemetry, Sparse LOB A/B & Cross-Platform Sanitizers":** Added optional `octulip-ext-flight-telemetry` (`OFF` default, crash-safe `FlightRecorder` + POSIX `CrashDumper`); isolated `octulip_sparse_lob_bench.cpp` (`Bitmap2L` 4.00× throughput, 5.98× lower `p99.9` on sparse books) and full-stack `OctulipLobT<bool>` A/B decision gate (`Linear` kept default for dense); set `WCET` to `RUN_SERIAL TRUE` in CTest; guarded global `operator new/delete` test hooks (`+4` lines across 2 test files) and verified 0 errors / 0 UB / 0 data races under strict WSL2 Debian Clang 19.1.7 `ASan+UBSan` and `TSan`.

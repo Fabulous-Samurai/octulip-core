@@ -90,9 +90,13 @@ public:
         return true;
     }
 
-    [[nodiscard]] bool initialize_in_arena(void* arena_base, size_t arena_bytes) noexcept {
+    [[nodiscard]] bool initialize_in_arena(std::byte* arena_base, size_t arena_bytes) noexcept {
         arena_backed_ = false;
         if (!arena_base) return false;
+        if ((reinterpret_cast<std::uintptr_t>(arena_base) %
+             alignof(octulip::core::BankPayload)) != 0) {
+            return false;
+        }
 
         constexpr size_t total_petals = octulip::core::POOL_COUNT * 3;
         size_t required = 0;
@@ -102,7 +106,7 @@ public:
         }
 
         heap_backing_.reset();
-        auto* base = static_cast<octulip::core::BankPayload*>(arena_base);
+        auto* base = reinterpret_cast<octulip::core::BankPayload*>(arena_base);
         size_t cursor = 0;
         for (size_t i = 0; i < octulip::core::POOL_COUNT; ++i) {
             Tulip& tulip = tulips_[i];
