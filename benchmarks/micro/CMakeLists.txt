@@ -86,3 +86,13 @@ target_link_libraries(bench_tulip_mpmc_vs_rmw_free PRIVATE
     hdr_histogram_static
     octulip_microbench_flags
 )
+
+# Benchmark 4: octulip::telemetry::SingleHopRing<56B> vs rigtorp::SPSCQueue<56B>
+add_executable(bench_single_hop_vs_rigtorp bench_single_hop_vs_rigtorp.cpp)
+target_include_directories(bench_single_hop_vs_rigtorp SYSTEM PRIVATE "${hdr_histogram_SOURCE_DIR}/include")
+target_link_libraries(bench_single_hop_vs_rigtorp PRIVATE
+    octulip_core
+    rigtorp_spscqueue
+    hdr_histogram_static
+    octulip_microbench_flags
+)

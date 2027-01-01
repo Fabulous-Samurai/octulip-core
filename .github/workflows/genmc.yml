@@ -6,6 +6,7 @@ on:
     paths:
       - "verify/**"
       - "include/telemetry/seqlock.hpp"
+      - "include/telemetry/single_hop_ring.hpp"
       - "core/chase_lev_deque.h"
       - "storage/duckdb_telemetry_bridge.hpp"
       - "supervisor/spsc_tulip_supervisor.hpp"
@@ -14,6 +15,7 @@ on:
     paths:
       - "verify/**"
       - "include/telemetry/seqlock.hpp"
+      - "include/telemetry/single_hop_ring.hpp"
       - "core/chase_lev_deque.h"
       - "storage/duckdb_telemetry_bridge.hpp"
       - "supervisor/spsc_tulip_supervisor.hpp"
@@ -72,4 +74,6 @@ jobs:
           genmc -rc11 -- verify/genmc_chase_lev.cpp
           echo "=== GenMC [RC11]: verify/genmc_spsc_tulip.cpp ==="
           genmc -rc11 -- verify/genmc_spsc_tulip.cpp
+          echo "=== GenMC [RC11]: verify/genmc_single_hop.cpp ==="
+          genmc -rc11 -- verify/genmc_single_hop.cpp
           echo "=== GENMC RC11 VERIFICATION PASSED ==="
