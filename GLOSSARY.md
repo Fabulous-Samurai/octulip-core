@@ -66,6 +66,10 @@ _Avoid_: Simulation knobs, stress slider, mock fault
 The transparent reference trajectory of a non-deterministic baseline controller overlaid onto the same physical timeline to expose divergence caused by deadline misses.
 _Avoid_: Rival drone, race opponent, shadow clone
 
+**Arrow C Data Interface Bridge**:
+The zero-dependency columnar ABI boundary (`ArrowSchema`/`ArrowArray`) backed by `ReusableRamPerfStorage` that streams **Telemetry Samples** from the **Cold Plane** directly into DuckDB DataChunks with zero per-chunk heap allocations.
+_Avoid_: Arrow SDK wrapper, CSV staging buffer
+
 ## Distribution & Verification
 
 **Open-Core Boundary**:

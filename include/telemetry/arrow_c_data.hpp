@@ -15,7 +15,7 @@
 // ============================================================================
 
 #include "octulip_telemetry_abi.h"
-#include "octulip/ext/telemetry_sample.hpp"
+#include "../flight_telemetry/octulip/ext/telemetry_sample.hpp"
 
 #include <array>
 #include <atomic>

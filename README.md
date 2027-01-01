@@ -55,7 +55,7 @@ Octulip is **not** a general-purpose `malloc` replacement. It does not compete o
 
 ---
 
-## Measured Performance (v2.0.x – v2.5)
+## Measured Performance (v2.0.x – v2.6.0)
 
 **Platform & Methodology:** Intel Core Ultra 7 255U (Arrow Lake-U hybrid: P-cores + E-cores + LPE-cores, TSC = 3.264 GHz), Windows 11 bare-metal, Clang 23.1.5 (`-std=c++26 -O3 -march=native`). Timing: serialized `RDTSCP + LFENCE` (cycle-based, `DoNotOptimize` barriers); hardware microarchitectural counters collected via **Intel VTune Profiler 2026.2 (`uarch-exploration`)**. Historical `v2.0.x–v2.4.0` sector baselines are preserved alongside `v2.4.1` verification and open-core packaging.
 
@@ -178,6 +178,13 @@ cmake --build build-tracy --target octulip_tracy_e2e_demo -j2
 ```
 
 </details>
+
+### 6. v2.6.0 Flight Observability, `MCAP`/`Perfetto` & Zero-Copy Arrow-DuckDB Bridge
+
+* **Flight-Test Console (`examples/flight_console/`, zero Node/npm deps):** Single C++26 localhost server (`octulip_flight_console --port 8787 --web-dir examples/flight_console/web`) with symmetric zero-strawman Octulip vs. Ghost Baseline HIL physics, alternating tick order, non-zero P-core pinning (`--hil-core 2`), isolated `SIGSEGV`/VEH crash worker → FNV-1a64 `CrashDumper`, and **MCAP v0** (`foxglove-layout.json`) + **Perfetto `.pftrace`** exports.
+  * **Core 2 Pinned Live HIL (`CALM`, `n=43`):** Octulip `p50 800 ns` / `p99 5.4 µs` vs. Ghost `p50 700 ns` / `p99 9.7 µs` (**1.80×** tighter tail).
+  * **Core 2 Pinned Live HIL (`CHURN`, `n=47`):** Octulip `p50 400 ns` / `p99 4.7 µs` vs. Ghost `p50 800 ns` / `p99 14.0 µs` (**2.00×** lower p50, **2.98×** tighter tail).
+* **Zero-Dep Arrow C Data Interface ↔ DuckDB 1.5.6 (`include/telemetry/arrow_c_data.hpp`):** `ReusableRamPerfStorage` eliminates per-chunk heap allocations across `100,000` `TelemetrySample` rows (`MEDIAN(3)` after warmup): **38.55 ms (2.59 M-rows/s)** vs. Row-by-Row Appender **42.55 ms (2.35 M-rows/s)** — **`1.104×` speedup** with **0 ns** Hot-Plane overhead and native DuckDB/Polars/PyArrow compatibility.
 
 ---
 

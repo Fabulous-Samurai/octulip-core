@@ -22,6 +22,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.6.0] - 2027-01-01
+
+### Added
+- **Public Flight Telemetry & Interop (`ADR-0003`):**
+  - Promoted `include/flight_telemetry/` (`TelemetrySample`, `FlightRecorder`, `CrashDumper`) and `examples/flight_console/` (`flight_dump_reader.cpp`, `foxglove-layout.json`) to public `octulip-core` with thin compatibility forwarding headers in `extensions/flight_telemetry/`.
+  - Added zero-dependency **MCAP v0** (`--out-mcap`, IEEE CRC32 + `foxglove.PosesInFrame`) and **Perfetto `.pftrace`** (`--out-pftrace`, minimal protobuf `TrackDescriptor`/`TrackEvent`/counter tracks) writers in `include/flight_telemetry/octulip/ext/trace_exporters.hpp`.
+- **Zero-Dependency Aerospace Flight-Test Console (`examples/flight_console/`):**
+  - Single C++26 localhost HTTP/WebSocket server (`octulip_flight_console`) with symmetric zero-strawman Octulip vs. Ghost Baseline HIL physics, alternating tick execution order, Core 2 non-zero P-core pinning (`--hil-core`), isolated `--crash-worker` (`SIGSEGV`/VEH → FNV-1a64 `CrashDumper`), and 4/4 artifact downloads.
+  - Five-system C2/HMI web UI (`index.html`, `styles.css`, `app.js`, `oscilloscope.js`, `quadrotor_view.js`, `DESIGN.md`) using strict `var(--status-*)` tokens, Astro UXDS inline SVG status shapes, unambiguous `% FREE` / `% used` Deadline Budget bar, and zero dummy/fallback data.
+- **Zero-Dependency Arrow C Data Interface & DuckDB 1.5.6 Bridge (`include/telemetry/arrow_c_data.hpp`):**
+  - Standard `ARROW_C_DATA_INTERFACE` (`ArrowSchema`, `ArrowArray`), RAII lifetime wrappers, and SoA exporters for `storage::TelemetrySample` (`64B`, 11 cols), `OctulipTelemetrySnapshot` (`56B`, 8 cols), and `flight::TelemetrySample` + `FlightPosePayload` (`64B`, 11 cols).
+  - Pre-allocated `ReusableRamPerfStorage` pool integrated into `DuckDBTelemetryBridge` (`use_arrow_batch = true`), achieving `38.55 ms` (`2.59 M-rows/s`, **`1.104×`** vs. row-by-row appender at `42.55 ms` / `2.35 M-rows/s`) over 100k rows with zero per-chunk heap allocations and `0 ns` Hot-Plane impact.
+- **CI/CD & Packaging (`v2.6.0`):**
+  - Extended `.github/workflows/ros2-stackc-bench.yml` to benchmark `RMW_IMPLEMENTATION=rmw_zenoh_cpp` alongside `iceoryx2` and default ROS 2 Jazzy DDS when available.
+  - Synchronized `include/version.hpp`, `CMakeLists.txt`, `packaging/vcpkg/ports/octulip-core/vcpkg.json`, and `packaging/vcpkg/versions/baseline.json` to **`2.6.0`**.
+
+### Fixed
+- Resolved SonarCloud `CRITICAL` findings (`cpp:S5008` `SpscTulipSupervisor::initialize_in_arena(std::byte*, size_t)` and `cpp:S1186` empty no-op comment in `tla_trace.hpp`).
+- Bumped `SonarSource/sonarqube-scan-action` from `@v5` to `@v6` in `.github/workflows/ci.yml` (Dependabot High Alert #1).
+- Fixed relative include path in `include/telemetry/arrow_c_data.hpp` (`../flight_telemetry/octulip/ext/telemetry_sample.hpp`) so targets without `-Iinclude/flight_telemetry` compile cleanly.
+
+---
+
 ## [2.4.2] - 2026-12-30
 
 ### Added

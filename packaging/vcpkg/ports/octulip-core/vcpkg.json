@@ -1,7 +1,7 @@
 {
   "name": "octulip-core",
-  "version": "2.4.2",
-  "description": "Zero-allocation C++26 lock-free memory supervisor, bounded SPSC/MPSC/Chase-Lev runtime, and cross-process SHM IPC kernel",
+  "version": "2.6.0",
+  "description": "Zero-allocation C++26 lock-free memory supervisor, bounded SPSC/MPSC/Chase-Lev runtime, SHM IPC kernel, MCAP/Perfetto flight telemetry, and zero-dep Arrow C Data Interface bridge",
   "homepage": "https://github.com/Fabulous-Samurai/octulip-core",
   "license": "AGPL-3.0-only",
   "dependencies": [
