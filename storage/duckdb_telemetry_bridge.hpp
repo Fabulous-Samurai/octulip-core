@@ -11,6 +11,7 @@
 // ============================================================================
 
 #include "include/config.hpp"
+#include "include/telemetry/arrow_c_data.hpp"
 
 #include <algorithm>
 #include <array>
@@ -38,6 +39,16 @@
   #endif
 #elif OCTULIP_HAS_DUCKDB_C_API
   #include <duckdb.h>
+#endif
+
+#if OCTULIP_HAS_DUCKDB_C_API && defined(DUCKDB_API_VERSION_AT_LEAST)
+  #if DUCKDB_API_VERSION_AT_LEAST(1, 5, 6)
+    #define OCTULIP_DUCKDB_HAS_ARROW_C_API 1
+  #else
+    #define OCTULIP_DUCKDB_HAS_ARROW_C_API 0
+  #endif
+#else
+  #define OCTULIP_DUCKDB_HAS_ARROW_C_API 0
 #endif
 
 #if defined(_WIN32)
@@ -149,6 +160,7 @@ struct DuckDBBridgeConfig {
     uint32_t    flush_batch_size{256};
     uint32_t    idle_sleep_ms{5};
     bool        enable_vss_hnsw{false};
+    bool        use_arrow_batch{true};
 };
 
 class DuckDBTelemetryBridge {
@@ -209,6 +221,20 @@ class DuckDBTelemetryBridge {
                     close_db_locked();
                     return false;
                 }
+
+                #if OCTULIP_DUCKDB_HAS_ARROW_C_API
+                if (cfg_.use_arrow_batch) {
+                    arrow_pool_.reserve(std::max<std::size_t>(1, static_cast<std::size_t>(duckdb_vector_size())));
+                    telemetry::arrow::ScopedArrowSchema schema;
+                    if (telemetry::arrow::export_storage_samples_schema(schema.raw())) {
+                        duckdb_error_data err = duckdb_schema_from_arrow(con_, schema.raw(), &arrow_converted_schema_);
+                        if (err != nullptr) {
+                            duckdb_destroy_error_data(&err);
+                            arrow_converted_schema_ = nullptr;
+                        }
+                    }
+                }
+                #endif
 
                 vss_hnsw_ready_.store(false, std::memory_order_release);
                 if (cfg_.enable_vss_hnsw) {
@@ -501,6 +527,12 @@ class DuckDBTelemetryBridge {
     void close_db_locked() noexcept {
         vss_hnsw_ready_.store(false, std::memory_order_release);
         #if OCTULIP_HAS_DUCKDB_C_API
+        #if OCTULIP_DUCKDB_HAS_ARROW_C_API
+        if (arrow_converted_schema_) {
+            duckdb_destroy_arrow_converted_schema(&arrow_converted_schema_);
+            arrow_converted_schema_ = nullptr;
+        }
+        #endif
         if (appender_) {
             duckdb_appender_flush(appender_);
             duckdb_appender_destroy(&appender_);
@@ -586,10 +618,45 @@ class DuckDBTelemetryBridge {
         try {
             std::scoped_lock db_lock(db_mutex_);
             if (!appender_) return;
-            for (const auto& s : batch) {
-                if (!append_sample_row(s)) {
-                    failed_flushes_.fetch_add(1, std::memory_order_relaxed);
-                    return;
+            #if OCTULIP_DUCKDB_HAS_ARROW_C_API
+            if (cfg_.use_arrow_batch && arrow_converted_schema_) {
+                const std::size_t vec_cap = std::max<std::size_t>(1, static_cast<std::size_t>(duckdb_vector_size()));
+                for (std::size_t off = 0; off < batch.size(); off += vec_cap) {
+                    const std::size_t chunk_len = std::min(vec_cap, batch.size() - off);
+                    telemetry::arrow::ScopedArrowArray arr;
+                    if (!telemetry::arrow::export_storage_samples_into(
+                            std::span<const TelemetrySample>(batch.data() + off, chunk_len),
+                            arrow_pool_,
+                            arr.raw())) {
+                        failed_flushes_.fetch_add(1, std::memory_order_relaxed);
+                        return;
+                    }
+                    duckdb_data_chunk chunk = nullptr;
+                    // DuckDB takes ownership of the ArrowArray data on call; release only if callback remains.
+                    duckdb_error_data err = duckdb_data_chunk_from_arrow(
+                        con_, arr.raw(), arrow_converted_schema_, &chunk);
+                    if (err != nullptr) {
+                        duckdb_destroy_error_data(&err);
+                        arr.reset();
+                        failed_flushes_.fetch_add(1, std::memory_order_relaxed);
+                        return;
+                    }
+                    (void)arr.release_ownership();
+                    const duckdb_state st = duckdb_append_data_chunk(appender_, chunk);
+                    duckdb_destroy_data_chunk(&chunk);
+                    if (st != DuckDBSuccess) {
+                        failed_flushes_.fetch_add(1, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+            } else
+            #endif
+            {
+                for (const auto& s : batch) {
+                    if (!append_sample_row(s)) {
+                        failed_flushes_.fetch_add(1, std::memory_order_relaxed);
+                        return;
+                    }
                 }
             }
             if (duckdb_appender_flush(appender_) != DuckDBSuccess) {
@@ -636,9 +703,16 @@ class DuckDBTelemetryBridge {
     std::atomic<bool> vss_hnsw_ready_{false};
 
     #if OCTULIP_HAS_DUCKDB_C_API
+    #if OCTULIP_DUCKDB_HAS_ARROW_C_API
+    // Declared BEFORE db_/appender_ so it strictly outlives DuckDB consumers.
+    telemetry::arrow::ReusableRamPerfStorage arrow_pool_{};
+    #endif
     duckdb_database   db_{nullptr};
     duckdb_connection con_{nullptr};
     duckdb_appender   appender_{nullptr};
+    #if OCTULIP_DUCKDB_HAS_ARROW_C_API
+    duckdb_arrow_converted_schema arrow_converted_schema_{nullptr};
+    #endif
     #endif
 };
 

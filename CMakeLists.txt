@@ -1190,6 +1190,33 @@ if(OCTULIP_FLIGHT_TELEMETRY)
       set_tests_properties(FlightTelemetry PROPERTIES LABELS "fast;telemetry")
     endif()
 
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_arrow_duckdb_bridge.cpp")
+      add_executable(test_arrow_duckdb_bridge tests/test_arrow_duckdb_bridge.cpp)
+      target_link_libraries(test_arrow_duckdb_bridge PRIVATE
+          Octulip::FlightTelemetry
+          octulip_compiler_flags
+          GTest::gtest
+          GTest::gtest_main
+      )
+      if(DEFINED DUCKDB_LIB AND DUCKDB_LIB AND DEFINED DUCKDB_INCLUDE_DIR AND DUCKDB_INCLUDE_DIR)
+        target_link_libraries(test_arrow_duckdb_bridge PRIVATE ${DUCKDB_LIB})
+        target_include_directories(test_arrow_duckdb_bridge PRIVATE ${DUCKDB_INCLUDE_DIR})
+        target_compile_definitions(test_arrow_duckdb_bridge PRIVATE OCTULIP_HAS_DUCKDB_C_API=1)
+        if(WIN32 AND DEFINED OCTULIP_DUCKDB_RUNTIME_DLL AND OCTULIP_DUCKDB_RUNTIME_DLL)
+          add_custom_command(TARGET test_arrow_duckdb_bridge POST_BUILD
+              COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                  "${OCTULIP_DUCKDB_RUNTIME_DLL}"
+                  "$<TARGET_FILE_DIR:test_arrow_duckdb_bridge>"
+              VERBATIM
+          )
+        endif()
+      else()
+        target_compile_definitions(test_arrow_duckdb_bridge PRIVATE OCTULIP_HAS_DUCKDB_C_API=0)
+      endif()
+      add_test(NAME ArrowDuckDBBridge COMMAND test_arrow_duckdb_bridge)
+      set_tests_properties(ArrowDuckDBBridge PROPERTIES LABELS "fast;telemetry")
+    endif()
+
     if(TARGET octulip_flight_console AND TARGET octulip_flight_dump_reader AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_flight_console_e2e.cpp")
       add_executable(test_flight_console_e2e tests/test_flight_console_e2e.cpp)
       target_link_libraries(test_flight_console_e2e PRIVATE
