@@ -2,9 +2,7 @@ vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO Fabulous-Samurai/octulip-core
     REF "v${VERSION}"
-    # Update SHA512 once git tag v2.6.0 is published on Fabulous-Samurai/octulip-core
-    # (previous v2.4.2 tarball SHA512 retained below until tag publication).
-    SHA512 33ca37c45bfe4c00a72e018f9ab6562ccbb6599898b1b430a23f7fb2789c0413e90e6932ffa3e3686014d1894cd085954c632e6bbda14fb4cd620da337a9c3c1
+    SHA512 cb560b724703453fccd044a3f60bc9dfa65fc0f4606e81ab313a3d460699609278cf889f63cead51b925c96566b92a1f70e0078e4d2510718e38eed41257648b
     HEAD_REF master
 )
 
