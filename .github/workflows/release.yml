@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.4.2)'
+        description: 'Release tag (e.g. v2.6.0)'
         required: false
-        default: 'v2.4.2'
+        default: 'v2.6.0'
 
 permissions:
   contents: write
@@ -132,6 +132,10 @@ jobs:
     name: Publish GitHub Release
     needs: [ build-linux, build-windows ]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     steps:
       - name: Download all release artifacts
@@ -154,6 +158,15 @@ jobs:
           fi
           sha256sum "${files[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Attest Build Provenance (public octulip-core SLSA)
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
