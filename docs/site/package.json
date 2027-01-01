@@ -15,6 +15,7 @@
     "@base-ui/react": "^1.0.0",
     "@fontsource/ibm-plex-mono": "^5.2.5",
     "@fontsource/ibm-plex-sans": "^5.2.5",
+    "@fontsource/space-grotesk": "^5.2.5",
     "@tailwindcss/vite": "^4.1.0",
     "astro": "^5.7.0",
     "d3-scale": "^4.0.2",

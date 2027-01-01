@@ -180,7 +180,7 @@ export default function GenmcTimeline() {
           <div className="px-3 py-1.5 border-b border-[var(--border)] font-mono-tech text-[11px] text-[var(--ink-muted)]">
             core/chase_lev_deque.h — ChaseLevDeque::pop()
           </div>
-          <pre className="p-3 m-0 font-mono-tech text-xs leading-relaxed">
+          <pre className="p-3 m-0 font-mono-tech text-xs leading-relaxed whitespace-pre-wrap break-words">
             <code>
               <span className="text-[var(--ink-muted)]">{`// P0982R1 / Lahav et al. (PLDI 2017) RC11 fix\n`}</span>
               <span className="text-[var(--ink)]">{`std::size_t b = bottom_.load(std::memory_order_relaxed) - 1;\n`}</span>

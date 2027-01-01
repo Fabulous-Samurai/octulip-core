@@ -18,41 +18,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build Astro 3D Showcase
-    if: github.event.repository.private == false
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: docs/site/package-lock.json
-
-      - name: Install isolated showcase dependencies
-        run: npm ci --prefix docs/site
-
-      - name: Build static site
-        run: npm run build --prefix docs/site
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs/site/dist
-
   deploy:
-    name: Deploy to GitHub Pages
-    needs: build
+    name: Build & Deploy Octulip Showcase
     if: github.event.repository.private == false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload static site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/site
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
