@@ -54,23 +54,23 @@ export default function QuickstartTerminal() {
     try {
       await navigator.clipboard.writeText(cmd);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
+      window.setTimeout(() => setCopied(false), 1600);
     } catch {
-      // Clipboard blocked in headless context
+      setCopied(false);
     }
   };
 
   return (
-    <div className="aero-panel overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)] bg-[var(--bg-surface)]">
-        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Quickstart commands">
+    <div className="specimen-panel overflow-hidden" data-surface="paper">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[var(--border)] bg-[var(--surface-subtle)]">
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Quickstart commands">
           {(Object.keys(COMMANDS) as TabId[]).map((id) => (
             <button
               key={id}
               type="button"
               role="tab"
               aria-selected={tab === id}
-              className={`aero-btn font-mono-tech text-xs !min-h-[30px] !px-2.5 ${tab === id ? 'aero-btn-active' : ''}`}
+              className="btn-chip"
               onClick={() => setTab(id)}
             >
               {COMMANDS[id].label}
@@ -78,38 +78,43 @@ export default function QuickstartTerminal() {
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            className={`aero-btn font-mono-tech text-[11px] !min-h-[28px] !px-2 ${os === 'linux' ? 'aero-btn-active' : ''}`}
+            className="btn-chip"
+            aria-pressed={os === 'linux'}
             onClick={() => setOs('linux')}
           >
             Linux / WSL2
           </button>
           <button
             type="button"
-            className={`aero-btn font-mono-tech text-[11px] !min-h-[28px] !px-2 ${os === 'windows' ? 'aero-btn-active' : ''}`}
+            className="btn-chip"
+            aria-pressed={os === 'windows'}
             onClick={() => setOs('windows')}
           >
             Windows PS
           </button>
           <button
             type="button"
-            className="aero-btn font-mono-tech text-[11px] !min-h-[28px] !px-2.5"
+            className="btn-secondary !px-3"
             onClick={copyCmd}
-            aria-label="Copy command"
+            aria-label="Copy quickstart command"
           >
-            {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-            {copied ? 'Copied' : 'Copy'}
+            {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
           </button>
+          <span className="sr-only" aria-live="polite">
+            {copied ? 'Command copied to clipboard.' : ''}
+          </span>
         </div>
       </div>
 
-      <pre className="p-5 m-0 overflow-x-auto bg-[var(--bg-canvas)] font-mono-tech text-xs md:text-[13px] leading-relaxed text-[var(--ink)]">
+      <pre className="p-5 m-0 overflow-x-auto bg-[#0B0D12] text-[#F4F4F2] font-mono-tech text-xs md:text-sm leading-relaxed">
         <code>{cmd}</code>
       </pre>
 
-      <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--bg-surface)] text-xs font-mono-tech text-[var(--ink-muted)]">
+      <div className="px-4 py-3 border-t border-[var(--border)] bg-[var(--surface)] text-xs font-mono-tech text-[var(--ink-muted)]">
         {entry.note}
       </div>
     </div>

@@ -1,293 +1,418 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { scaleLog, scaleLinear } from 'd3-scale';
-import uPlot from 'uplot';
+import React, { useMemo, useState } from 'react';
 
-type ScenarioId = 'shm-ipc' | 'hil-calm' | 'hil-churn' | 'petal-16k';
+type DatasetId = 'shm-ipc' | 'petal-16k' | 'hil-calm' | 'hil-churn';
 
-interface BarEntry {
+interface SeriesRow {
   label: string;
-  sub: string;
-  p50Ns: number;
-  p99Ns?: number;
-  p999Ns?: number;
-  allocs?: string;
+  tag: string;
   isOctulip?: boolean;
-  ratio?: string;
+  allocs?: string;
+  values: number[]; // Strictly measured README.md quantiles only — zero interpolation
 }
 
-const SCENARIOS: Record<
-  ScenarioId,
-  {
-    title: string;
-    subtitle: string;
-    source: string;
-    unit: 'ns' | 'us';
-    bars: BarEntry[];
-    waveTitle: string;
-    octSeries: number[];
-    ghostSeries: number[];
-    baselineLabel: string;
-  }
-> = {
-  'shm-ipc': {
-    title: 'SHM Zero-Copy IPC (Ubuntu 24.04 CI)',
-    subtitle: 'AMD EPYC 9V74 · 5,000 iterations · 250 warmup · Run #53190811844',
-    source: 'README.md §6 · .github/workflows/ros2-stackc-bench.yml',
-    unit: 'ns',
-    bars: [
-      { label: 'Octulip SHM ZeroCopy', sub: 'lock-free SPSC / Seqlock', p50Ns: 321, p99Ns: 360, p999Ns: 380, allocs: '0', isOctulip: true, ratio: '1.0×' },
-      { label: 'iceoryx2 v0.11.0', sub: 'Rust zero-copy IPC', p50Ns: 1252, p99Ns: 1382, p999Ns: 10415, allocs: '0', ratio: '3.9×' },
-      { label: 'Serialized MutexCopy', sub: 'mutex + memcpy baseline', p50Ns: 1863, p99Ns: 4707, p999Ns: 14562, allocs: '10,000', ratio: '5.8×' },
-      { label: 'ROS 2 rmw_zenoh_cpp', sub: 'Jazzy middleware', p50Ns: 24296, p99Ns: 36885, p999Ns: 64465, allocs: '10,000', ratio: '75.7×' },
-      { label: 'ROS 2 rmw_fastrtps_cpp', sub: 'Jazzy DDS middleware', p50Ns: 35582, p99Ns: 48121, p999Ns: 97975, allocs: '10,000', ratio: '110.8×' },
-    ],
-    waveTitle: 'Verified percentile envelope (p50 → p99 → p99.9, ns)',
-    octSeries: [321, 330, 340, 360, 372, 380],
-    ghostSeries: [1252, 1270, 1292, 1382, 1412, 10415],
-    baselineLabel: 'iceoryx2 v0.11.0',
-  },
-  'hil-calm': {
-    title: 'Core-2 Pinned Live HIL — CALM',
-    subtitle: 'HIL_CORE=2 · Zero-strawman symmetric alternating tick · n=43',
-    source: 'README.md §6 · examples/flight_console/',
-    unit: 'us',
-    bars: [
-      { label: 'Octulip (p50)', sub: 'Core 2 pinned', p50Ns: 800, p99Ns: 5400, isOctulip: true, ratio: '1.80× tighter p99' },
-      { label: 'Ghost Baseline (p50)', sub: 'Symmetric mutex baseline', p50Ns: 700, p99Ns: 9700, ratio: 'p99 9.7 µs' },
-    ],
-    waveTitle: 'CALM percentile profile (p50 vs p99, ns)',
-    octSeries: [800, 1200, 2100, 3400, 4600, 5400],
-    ghostSeries: [700, 1500, 3200, 5600, 7800, 9700],
-    baselineLabel: 'Ghost Baseline',
-  },
-  'hil-churn': {
-    title: 'Core-2 Pinned Live HIL — CHURN',
-    subtitle: 'HIL_CORE=2 · Chaos isolated on Core 4 · n=47',
-    source: 'README.md §6 · examples/flight_console/',
-    unit: 'us',
-    bars: [
-      { label: 'Octulip (p50)', sub: 'Core 2 pinned under Core-4 churn', p50Ns: 400, p99Ns: 4700, isOctulip: true, ratio: '2.00× p50 / 2.98× p99' },
-      { label: 'Ghost Baseline (p50)', sub: 'Symmetric mutex baseline', p50Ns: 800, p99Ns: 14000, ratio: 'p99 14.0 µs' },
-    ],
-    waveTitle: 'CHURN percentile profile (p50 vs p99, ns)',
-    octSeries: [400, 700, 1400, 2600, 3800, 4700],
-    ghostSeries: [800, 1900, 4600, 8200, 11400, 14000],
-    baselineLabel: 'Ghost Baseline',
-  },
-  'petal-16k': {
-    title: '16 KB PetalSwap Handoff (1M Iterations)',
-    subtitle: 'Bare-metal Windows · Intel Core Ultra 7 255U · RSS 14,700 KB',
-    source: 'README.md §1 · 16 KB UMA page swap',
-    unit: 'ns',
-    bars: [
-      { label: 'Octulip TMA PetalSwap', sub: 'O(1) triple-buffered swap', p50Ns: 22.7, p99Ns: 23.6, p999Ns: 29.1, allocs: '0', isOctulip: true, ratio: '16.9× vs mimalloc p99.9' },
-      { label: 'mimalloc v3.7.2 (p99.9)', sub: 'Cross-core alloc/free baseline', p50Ns: 492, allocs: 'per-swap', ratio: '16.9× slower tail' },
-    ],
-    waveTitle: '16 KB PetalSwap percentile ladder (p50 → p99.99, ns)',
-    octSeries: [22.7, 23.0, 23.6, 26.5, 29.1, 182.3],
-    ghostSeries: [85, 110, 150, 280, 492, 492],
-    baselineLabel: 'mimalloc ref (p99.9)',
-  },
-};
+interface DatasetSpec {
+  id: DatasetId;
+  tabLabel: string;
+  title: string;
+  environment: string;
+  quantiles: string[];
+  domainNs: [number, number];
+  ticksNs: number[];
+  heroValue: string;
+  heroCompare: string;
+  heroRatio: string;
+  reproCmd: string;
+  rows: SeriesRow[];
+}
 
-const fmtNs = (v: number | null | undefined) => {
-  if (v == null || !Number.isFinite(v)) return '—';
-  if (v >= 1000) return `${(v / 1000).toFixed(1)} µs`;
-  return v < 100 ? `${v.toFixed(1)} ns` : `${Math.round(v).toLocaleString('en-US')} ns`;
-};
+const DATASETS: DatasetSpec[] = [
+  {
+    id: 'shm-ipc',
+    tabLabel: 'SHM Zero-Copy IPC',
+    title: 'Cross-Process Shared-Memory Latency (ns)',
+    environment: 'GitHub Actions CI #53190811844 · AMD EPYC 9V74 · Ubuntu 24.04 · 10,000 samples',
+    quantiles: ['p50', 'p99', 'p99.9'],
+    domainNs: [200, 130_000],
+    ticksNs: [250, 1_000, 5_000, 20_000, 100_000],
+    heroValue: '321 ns',
+    heroCompare: 'vs. 35,582 ns (rmw_fastrtps_cpp p50)',
+    heroRatio: '110.8× faster',
+    reproCmd: 'ctest --test-dir build -R ipc_bench --output-on-failure',
+    rows: [
+      { label: 'Octulip SHM Zero-Copy', tag: '0 allocs', isOctulip: true, allocs: '0', values: [321, 360, 380] },
+      { label: 'iceoryx2 v0.11.0', tag: '0 allocs', allocs: '0', values: [1252, 1382, 10415] },
+      { label: 'Serialized MutexCopy', tag: '10K allocs', allocs: '10,000', values: [1863, 4707, 14562] },
+      { label: 'rmw_zenoh_cpp', tag: '10K allocs', allocs: '10,000', values: [24296, 36885, 64465] },
+      { label: 'rmw_fastrtps_cpp', tag: '10K allocs', allocs: '10,000', values: [35582, 48121, 97975] },
+    ],
+  },
+  {
+    id: 'petal-16k',
+    tabLabel: '16 KiB PetalSwap',
+    title: '16 KiB Cross-Core Slot Exchange (ns)',
+    environment: '1,000,000 iterations · Intel Core Ultra 7 255U · Pinned threads',
+    quantiles: ['p50', 'p99', 'p99.9', 'p99.99'],
+    domainNs: [15, 8_000],
+    ticksNs: [20, 50, 100, 500, 1_000, 5_000],
+    heroValue: '29.1 ns',
+    heroCompare: 'vs. 491.1 ns (mimalloc v3.7.2 p99.9)',
+    heroRatio: '16.9× tighter tail',
+    reproCmd: './build/octulip_petal_swap_bench --iters 1000000',
+    rows: [
+      { label: 'Octulip SpscTulipSupervisor', tag: '0 RMW', isOctulip: true, values: [22.7, 23.6, 29.1, 182.3] },
+      { label: 'mimalloc v3.7.2 cross-core', tag: 'malloc/free', values: [92.5, 379.3, 491.1, 5217.6] },
+    ],
+  },
+  {
+    id: 'hil-calm',
+    tabLabel: 'HIL Calm',
+    title: '1 kHz Closed-Loop Control Latency — Calm (ns)',
+    environment: 'Core-2 pinned · n = 43 measured windows · 1.0 ms deadline budget',
+    quantiles: ['p50', 'p99'],
+    domainNs: [200, 20_000],
+    ticksNs: [250, 500, 1_000, 5_000, 10_000, 20_000],
+    heroValue: '5.4 µs',
+    heroCompare: 'vs. 9.7 µs (Ghost Mutex p99)',
+    heroRatio: '1.80× tighter p99',
+    reproCmd: './build/octulip_hil_bench --profile calm --core 2',
+    rows: [
+      { label: 'Octulip SpscTulip', tag: 'lock-free', isOctulip: true, values: [800, 5400] },
+      { label: 'Ghost Mutex Baseline', tag: 'mutex', values: [700, 9700] },
+    ],
+  },
+  {
+    id: 'hil-churn',
+    tabLabel: 'HIL Allocator Churn',
+    title: '1 kHz Closed-Loop Control Latency — Core-4 Churn (ns)',
+    environment: 'Core-2 pinned / Core-4 allocator churn · n = 47 measured windows',
+    quantiles: ['p50', 'p99'],
+    domainNs: [200, 25_000],
+    ticksNs: [250, 500, 1_000, 5_000, 10_000, 20_000],
+    heroValue: '4.7 µs',
+    heroCompare: 'vs. 14.0 µs (Ghost Mutex p99)',
+    heroRatio: '2.98× tighter p99',
+    reproCmd: './build/octulip_hil_bench --profile churn --core 2 --churn-core 4',
+    rows: [
+      { label: 'Octulip SpscTulip', tag: 'lock-free', isOctulip: true, values: [400, 4700] },
+      { label: 'Ghost Mutex Baseline', tag: 'mutex', values: [800, 14000] },
+    ],
+  },
+];
+
+function formatNs(ns: number): string {
+  if (ns >= 1000) {
+    const us = ns / 1000;
+    return `${us >= 10 ? us.toFixed(1) : us.toFixed(2)} µs`;
+  }
+  return Number.isInteger(ns) ? `${ns} ns` : `${ns.toFixed(1)} ns`;
+}
+
+function logPos(val: number, min: number, max: number, left: number, width: number): number {
+  const lMin = Math.log10(min);
+  const lMax = Math.log10(max);
+  const t = Math.max(0, Math.min(1, (Math.log10(val) - lMin) / (lMax - lMin)));
+  return left + t * width;
+}
 
 export default function BenchmarkLab() {
-  const [scenario, setScenario] = useState<ScenarioId>('shm-ipc');
-  const [useLog, setUseLog] = useState(true);
-  const chartHostRef = useRef<HTMLDivElement>(null);
-  const uplotRef = useRef<uPlot | null>(null);
+  const [activeId, setActiveId] = useState<DatasetId>('shm-ipc');
 
-  const data = SCENARIOS[scenario];
+  const spec = useMemo(
+    () => DATASETS.find((d) => d.id === activeId) ?? DATASETS[0],
+    [activeId],
+  );
 
-  const domain = useMemo(() => {
-    const vals = data.bars.flatMap((b) => [b.p50Ns, b.p99Ns ?? b.p50Ns]);
-    const min = useLog ? Math.max(10, Math.min(...vals) * 0.6) : 0;
-    const max = Math.max(...vals) * 1.18;
-    return [min, max] as [number, number];
-  }, [data, useLog]);
-
-  const widthPct = (val: number) => {
-    if (useLog) {
-      const s = scaleLog().domain(domain).range([4, 100]).clamp(true);
-      return `${s(Math.max(val, domain[0])).toFixed(1)}%`;
-    }
-    const s = scaleLinear().domain(domain).range([2, 100]).clamp(true);
-    return `${s(val).toFixed(1)}%`;
-  };
-
-  useEffect(() => {
-    const host = chartHostRef.current;
-    if (!host) return;
-
-    uplotRef.current?.destroy();
-    const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
-    const axisStroke = isDark ? '#8894a3' : '#5b6472';
-    const gridStroke = isDark ? 'rgba(148,163,184,0.12)' : 'rgba(17,24,39,0.1)';
-    const octStroke = isDark ? '#2ec486' : '#15803d';
-    const ghostStroke = isDark ? '#d9964f' : '#b45309';
-
-    const xs = [0, 1, 2, 3, 4, 5];
-    const xLabels = ['p50', 'p75', 'p90', 'p99', 'p99.5', 'p99.9'];
-    const plotData: uPlot.AlignedData = [xs, data.octSeries, data.ghostSeries];
-
-    const opts: uPlot.Options = {
-      width: Math.max(host.clientWidth, 300),
-      height: 220,
-      scales: {
-        x: { time: false },
-        y: { distr: useLog ? 3 : 1 },
-      },
-      axes: [
-        {
-          stroke: axisStroke,
-          grid: { stroke: gridStroke },
-          values: (_u, vals) => vals.map((v) => xLabels[v] ?? ''),
-        },
-        {
-          stroke: axisStroke,
-          grid: { stroke: gridStroke },
-          size: 62,
-          values: (_u, vals) => vals.map((v) => fmtNs(v)),
-        },
-      ],
-      series: [
-        {},
-        {
-          label: 'Octulip',
-          stroke: octStroke,
-          width: 2.2,
-          fill: isDark ? 'rgba(46,196,134,0.14)' : 'rgba(21,128,61,0.12)',
-        },
-        {
-          label: data.baselineLabel,
-          stroke: ghostStroke,
-          width: 1.8,
-          dash: [5, 4],
-        },
-      ],
-      legend: { show: true },
-    };
-
-    const instance = new uPlot(opts, plotData, host);
-    uplotRef.current = instance;
-
-    const ro = new ResizeObserver(() => {
-      if (host.clientWidth > 0) {
-        instance.setSize({ width: host.clientWidth, height: 220 });
-      }
-    });
-    ro.observe(host);
-
-    return () => {
-      ro.disconnect();
-      instance.destroy();
-      uplotRef.current = null;
-    };
-  }, [data, useLog]);
+  // SVG Caliper Geometry (Tufte horizontal log10 ruler)
+  const svgW = 760;
+  const labelW = 216;
+  const padR = 92;
+  const trackW = svgW - labelW - padR;
+  const rowH = 52;
+  const headerH = 38;
+  const svgH = headerH + spec.rows.length * rowH + 16;
 
   return (
-    <div className="aero-panel p-5 md:p-6 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-4">
-        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Benchmark scenarios">
-          {(
-            [
-              ['shm-ipc', 'SHM Zero-Copy IPC'],
-              ['hil-calm', 'Core-2 HIL CALM'],
-              ['hil-churn', 'Core-2 HIL CHURN'],
-              ['petal-16k', '16 KB PetalSwap'],
-            ] as Array<[ScenarioId, string]>
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={scenario === id}
-              className={`aero-btn font-mono-tech text-xs !min-h-[32px] !px-3 ${scenario === id ? 'aero-btn-active' : ''}`}
-              onClick={() => setScenario(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <button
-          type="button"
-          className="aero-btn font-mono-tech text-xs !min-h-[32px] !px-3"
-          onClick={() => setUseLog((v) => !v)}
-          aria-pressed={useLog}
-        >
-          Scale: {useLog ? 'log10' : 'linear'}
-        </button>
-      </div>
-
-      <div>
-        <h3 className="text-base font-semibold text-[var(--ink)] m-0">{data.title}</h3>
-        <p className="text-xs font-mono-tech text-[var(--ink-muted)] mt-1 m-0">{data.subtitle}</p>
-      </div>
-
-      {/* Bullet / horizontal log10 comparison bars */}
-      <div className="space-y-3" aria-label={`${data.title} latency bars`}>
-        {data.bars.map((row) => (
-          <div key={row.label} className="grid grid-cols-1 md:grid-cols-[210px_1fr_185px] items-center gap-2.5">
-            <div>
-              <div className="text-sm font-medium text-[var(--ink)]">{row.label}</div>
-              <div className="text-[11px] font-mono-tech text-[var(--ink-muted)]">{row.sub}</div>
-            </div>
-            <div className="relative h-5 bg-[var(--bg-canvas)] border border-[var(--border)] rounded-[3px] overflow-hidden">
-              <div
-                className="h-full transition-[width] duration-300"
-                style={{
-                  width: widthPct(row.p50Ns),
-                  background: row.isOctulip ? 'var(--signal-ok)' : 'var(--signal-serious)',
-                }}
-              />
-            </div>
-            <div className="text-xs font-mono-tech text-[var(--ink-soft)] md:text-right">
-              <strong className="text-[var(--ink)]">{fmtNs(row.p50Ns)}</strong>
-              {row.ratio ? <span className="text-[var(--ink-muted)]"> · {row.ratio}</span> : null}
-            </div>
-          </div>
+    <div className="specimen-panel p-5 md:p-8" data-surface="paper">
+      {/* Dataset Segmented Control */}
+      <div
+        className="flex flex-wrap gap-2 pb-6 border-b border-[var(--border)]"
+        role="tablist"
+        aria-label="Latency benchmark datasets"
+      >
+        {DATASETS.map((d) => (
+          <button
+            key={d.id}
+            type="button"
+            role="tab"
+            aria-selected={activeId === d.id}
+            className="btn-chip"
+            onClick={() => setActiveId(d.id)}
+          >
+            {d.tabLabel}
+          </button>
         ))}
       </div>
 
-      {/* uPlot 2D Canvas Percentile Envelope */}
-      <div className="pt-3 border-t border-[var(--border)]">
-        <div className="text-[11px] font-mono-tech text-[var(--ink-muted)] mb-2">{data.waveTitle}</div>
-        <div ref={chartHostRef} className="w-full min-h-[220px]" />
+      {/* Single Hero Callout Row */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-6 py-6 border-b border-[var(--border)] items-end">
+        <div className="md:col-span-7">
+          <h3 className="text-xl font-semibold text-[var(--ink)]">{spec.title}</h3>
+          <p className="mt-1 font-mono-tech text-xs text-[var(--ink-muted)]">{spec.environment}</p>
+        </div>
+        <div className="md:col-span-5 md:text-right">
+          <div className="font-mono-tech text-3xl md:text-4xl font-semibold text-[var(--accent)] tabular-nums">
+            {spec.heroValue}
+          </div>
+          <div className="mt-1 font-mono-tech text-xs text-[var(--ink-secondary)]">
+            {spec.heroCompare} · <strong className="text-[var(--ink)]">{spec.heroRatio}</strong>
+          </div>
+        </div>
       </div>
 
-      {/* Accessible Data Table */}
-      <div className="overflow-x-auto pt-2">
-        <table className="w-full text-left border-collapse text-xs font-mono-tech">
-          <thead>
-            <tr className="border-b border-[var(--border)] text-[var(--ink-muted)]">
-              <th className="py-2 pr-4">Stack</th>
-              <th className="py-2 pr-4">p50</th>
-              <th className="py-2 pr-4">p99</th>
-              <th className="py-2 pr-4">p99.9</th>
-              <th className="py-2">Allocs</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.bars.map((row) => (
-              <tr key={row.label} className="border-b border-[var(--border)] last:border-b-0 text-[var(--ink-soft)]">
-                <td className="py-2 pr-4 text-[var(--ink)] font-medium">{row.label}</td>
-                <td className="py-2 pr-4">{fmtNs(row.p50Ns)}</td>
-                <td className="py-2 pr-4">{row.p99Ns ? fmtNs(row.p99Ns) : '—'}</td>
-                <td className="py-2 pr-4">{row.p999Ns ? fmtNs(row.p999Ns) : '—'}</td>
-                <td className="py-2">{row.allocs ?? '—'}</td>
+      {/* Shape + Legend (Color-not-alone) */}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-5 pb-2 font-mono-tech text-xs text-[var(--ink-secondary)]">
+        <span className="inline-flex items-center gap-2">
+          <svg width="16" height="12" aria-hidden="true">
+            <rect x="0" y="3" width="16" height="6" fill="var(--accent-solid)" rx="1" />
+          </svg>
+          p50 median (bar)
+        </span>
+        <span className="inline-flex items-center gap-2">
+          <svg width="14" height="14" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" fill="var(--surface)" stroke="var(--ink)" strokeWidth="2" />
+          </svg>
+          p99 (hollow ring)
+        </span>
+        {spec.quantiles.includes('p99.9') && (
+          <span className="inline-flex items-center gap-2">
+            <svg width="14" height="14" aria-hidden="true">
+              <polygon points="7,1 13,7 7,13 1,7" fill="var(--signal-warn)" />
+            </svg>
+            p99.9 (diamond)
+          </span>
+        )}
+        {spec.quantiles.includes('p99.99') && (
+          <span className="inline-flex items-center gap-2">
+            <svg width="12" height="14" aria-hidden="true">
+              <line x1="6" y1="1" x2="6" y2="13" stroke="var(--signal-crit)" strokeWidth="2.5" />
+            </svg>
+            p99.99 (tick)
+          </span>
+        )}
+        <span className="text-[var(--ink-muted)] ml-auto">log10 scale · lower is better</span>
+      </div>
+
+      {/* Horizontal Tufte Caliper Ruler SVG */}
+      <div className="overflow-x-auto -mx-1 px-1">
+        <svg
+          viewBox={`0 0 ${svgW} ${svgH}`}
+          className="w-full block"
+          role="img"
+          aria-label={`${spec.title} log10 caliper chart comparing measured quantiles only`}
+        >
+          {/* Vertical log10 grid lines & ticks */}
+          {spec.ticksNs.map((tick) => {
+            const x = logPos(tick, spec.domainNs[0], spec.domainNs[1], labelW, trackW);
+            return (
+              <g key={tick}>
+                <line
+                  x1={x}
+                  y1={headerH - 8}
+                  x2={x}
+                  y2={svgH - 8}
+                  stroke="var(--border)"
+                  strokeDasharray="2 3"
+                  strokeWidth="1"
+                />
+                <text
+                  x={x}
+                  y={headerH - 16}
+                  textAnchor="middle"
+                  fill="var(--ink-muted)"
+                  fontSize="11"
+                  fontFamily="var(--font-mono)"
+                >
+                  {formatNs(tick)}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Measured Series Tracks */}
+          {spec.rows.map((row, rIdx) => {
+            const cy = headerH + rIdx * rowH + rowH / 2;
+            const p50 = row.values[0];
+            const x50 = logPos(p50, spec.domainNs[0], spec.domainNs[1], labelW, trackW);
+            const maxVal = row.values[row.values.length - 1];
+            const xMax = logPos(maxVal, spec.domainNs[0], spec.domainNs[1], labelW, trackW);
+
+            return (
+              <g key={row.label}>
+                {rIdx > 0 && (
+                  <line
+                    x1={0}
+                    y1={headerH + rIdx * rowH}
+                    x2={svgW}
+                    y2={headerH + rIdx * rowH}
+                    stroke="var(--border)"
+                    strokeWidth="1"
+                    opacity="0.6"
+                  />
+                )}
+
+                {/* Left Label */}
+                <text
+                  x={0}
+                  y={cy - 3}
+                  fill={row.isOctulip ? 'var(--accent)' : 'var(--ink)'}
+                  fontSize="13"
+                  fontWeight={row.isOctulip ? 600 : 500}
+                  fontFamily="var(--font-sans)"
+                >
+                  {row.label}
+                </text>
+                <text
+                  x={0}
+                  y={cy + 14}
+                  fill="var(--ink-muted)"
+                  fontSize="11"
+                  fontFamily="var(--font-mono)"
+                >
+                  {row.tag}
+                </text>
+
+                {/* Base hairline track */}
+                <line
+                  x1={labelW}
+                  y1={cy}
+                  x2={labelW + trackW}
+                  y2={cy}
+                  stroke="var(--border)"
+                  strokeWidth="1"
+                />
+
+                {/* Solid p50 bar */}
+                <rect
+                  x={labelW}
+                  y={cy - 5}
+                  width={Math.max(4, x50 - labelW)}
+                  height={10}
+                  rx="1"
+                  fill={row.isOctulip ? 'var(--accent-solid)' : 'var(--ink-secondary)'}
+                  opacity={row.isOctulip ? 1 : 0.72}
+                />
+
+                {/* Whisker from p50 to highest measured quantile */}
+                {xMax > x50 && (
+                  <line
+                    x1={x50}
+                    y1={cy}
+                    x2={xMax}
+                    y2={cy}
+                    stroke={row.isOctulip ? 'var(--accent)' : 'var(--ink-secondary)'}
+                    strokeWidth="2"
+                  />
+                )}
+
+                {/* p99 Hollow Ring */}
+                {row.values[1] !== undefined && (
+                  <circle
+                    cx={logPos(row.values[1], spec.domainNs[0], spec.domainNs[1], labelW, trackW)}
+                    cy={cy}
+                    r={5}
+                    fill="var(--surface)"
+                    stroke={row.isOctulip ? 'var(--accent)' : 'var(--ink)'}
+                    strokeWidth="2"
+                  />
+                )}
+
+                {/* p99.9 Diamond */}
+                {spec.quantiles[2] === 'p99.9' && row.values[2] !== undefined && (() => {
+                  const x = logPos(row.values[2], spec.domainNs[0], spec.domainNs[1], labelW, trackW);
+                  return (
+                    <polygon
+                      points={`${x},${cy - 6} ${x + 6},${cy} ${x},${cy + 6} ${x - 6},${cy}`}
+                      fill="var(--signal-warn)"
+                      stroke="var(--surface)"
+                      strokeWidth="1"
+                    />
+                  );
+                })()}
+
+                {/* p99.99 Tick */}
+                {spec.quantiles[3] === 'p99.99' && row.values[3] !== undefined && (() => {
+                  const x = logPos(row.values[3], spec.domainNs[0], spec.domainNs[1], labelW, trackW);
+                  return (
+                    <line
+                      x1={x}
+                      y1={cy - 9}
+                      x2={x}
+                      y2={cy + 9}
+                      stroke="var(--signal-crit)"
+                      strokeWidth="2.5"
+                    />
+                  );
+                })()}
+
+                {/* Right exact numeric readout (p50 → max measured) */}
+                <text
+                  x={svgW - 4}
+                  y={cy + 4}
+                  textAnchor="end"
+                  fill={row.isOctulip ? 'var(--accent)' : 'var(--ink-secondary)'}
+                  fontSize="12"
+                  fontWeight={row.isOctulip ? 600 : 400}
+                  fontFamily="var(--font-mono)"
+                >
+                  {formatNs(p50)}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* Collapsible Raw Audit Table (Zero Excel clutter by default) */}
+      <details className="mt-5 pt-4 border-t border-[var(--border)] group">
+        <summary className="cursor-pointer font-mono-tech text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--accent)] min-h-[36px] flex items-center gap-2">
+          <span>Inspect Raw Measured Quantiles &amp; Reproduction Command</span>
+        </summary>
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full text-left border-collapse font-mono-tech text-xs tabular-nums">
+            <thead>
+              <tr className="border-b border-[var(--border-ui)] text-[var(--ink-secondary)]">
+                <th className="py-2 pr-4 font-semibold">Implementation</th>
+                {spec.quantiles.map((q) => (
+                  <th key={q} className="py-2 px-3 font-semibold text-right">{q}</th>
+                ))}
+                {spec.rows.some((r) => r.allocs !== undefined) && (
+                  <th className="py-2 pl-3 font-semibold text-right">Allocs</th>
+                )}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="text-[11px] font-mono-tech text-[var(--ink-muted)]">Source: {data.source}</div>
+            </thead>
+            <tbody>
+              {spec.rows.map((r) => (
+                <tr key={r.label} className="border-b border-[var(--border)]">
+                  <td className={`py-2.5 pr-4 font-sans ${r.isOctulip ? 'font-semibold text-[var(--accent)]' : 'text-[var(--ink)]'}`}>
+                    {r.label}
+                  </td>
+                  {r.values.map((v, idx) => (
+                    <td key={spec.quantiles[idx]} className="py-2.5 px-3 text-right text-[var(--ink-secondary)]">
+                      {formatNs(v)}
+                    </td>
+                  ))}
+                  {spec.rows.some((x) => x.allocs !== undefined) && (
+                    <td className="py-2.5 pl-3 text-right text-[var(--ink-secondary)]">{r.allocs ?? '—'}</td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 p-3 bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[2px] font-mono-tech text-xs text-[var(--ink)] overflow-x-auto">
+            <code>{spec.reproCmd}</code>
+          </p>
+        </div>
+      </details>
     </div>
   );
 }

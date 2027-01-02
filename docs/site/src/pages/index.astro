@@ -1,264 +1,53 @@
 ---
 import '../styles/global.css';
-import ExperienceShell from '../components/ExperienceShell';
+import SpatialShowcase from '../components/SpatialShowcase';
 import proofManifest from '../data/proofs.json';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const leanOpen = proofManifest.summary.leanOpenCoreTheorems;
+const leanModules = proofManifest.summary.leanOpenCoreModules;
+const tlaCount = proofManifest.summary.tlaSpecsCount;
+const genmcCount = proofManifest.summary.genmcDriversCount;
+const rtsanCount = proofManifest.summary.rtsanPathsCount;
+const ogUrl = 'https://fabulous-samurai.github.io/octulip-core/og-octulip.svg';
 ---
 
 <!doctype html>
-<html lang="en" data-polarity="obsidian">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Octulip Core v2.6.0 — Deterministic C++26 Real-Time Memory &amp; IPC</title>
+    <title>Octulip Core v2.6.0 — Interactive 3D C++26 Real-Time Memory &amp; IPC</title>
     <link rel="icon" type="image/svg+xml" href={`${base}/favicon.svg`} />
     <meta
       name="description"
-      content="Formally verified, zero-allocation C++26 deterministic memory supervisor, SHM zero-copy IPC, and non-blocking flight observability."
+      content="Full-interactive 3D CAD showcase for Octulip Core v2.6.0: formally verified, zero-allocation C++26 deterministic memory supervisor, SHM zero-copy IPC, and Lean 4 / TLA+ / GenMC RC11 proofs."
     />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Octulip Core v2.6.0 — Interactive 3D C++26 Memory &amp; Zero-Copy IPC" />
+    <meta
+      property="og:description"
+      content="22.7 ns PetalSwap p50 · 321 ns SHM zero-copy IPC p50 · 68 open-core Lean 4 theorems · Live WASM &amp; CAD .glb."
+    />
+    <meta property="og:image" content={ogUrl} />
+    <meta property="og:url" content="https://fabulous-samurai.github.io/octulip-core/" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Octulip Core v2.6.0 — Interactive 3D C++26 Memory &amp; IPC" />
+    <meta
+      name="twitter:description"
+      content="Triple-buffered Tulip Memory Architecture on Q3 hypercube. Interactive 3D CAD verified down to RC11."
+    />
+    <meta name="twitter:image" content={ogUrl} />
   </head>
-  <body>
-    <ExperienceShell client:only="react" />
-
-    <main id="experience-scroll">
-      <!-- ACT 1: Monumental Hero (Obsidian Void) -->
-      <section id="act-hero" class="act-section justify-end">
-        <div class="max-w-[540px] space-y-5 mb-2 act-interactive">
-          <p class="text-base md:text-lg text-[var(--ink-soft)] m-0 leading-snug">
-            Triple-buffered C++26 memory supervision and zero-copy SHM IPC — verified down to RC11.
-          </p>
-          <div class="flex flex-wrap gap-3">
-            <a
-              href="https://github.com/Fabulous-Samurai/octulip-core/releases/tag/v2.6.0"
-              class="hud-cta"
-            >
-              Release v2.6.0 →
-            </a>
-            <button
-              type="button"
-              class="hud-cta hud-cta-ghost"
-              data-open-drawer="quickstart"
-            >
-              60s Quickstart
-            </button>
-          </div>
-          <div class="font-mono-tech text-[11px] tracking-wider uppercase text-[var(--ink-muted)] pt-1">
-            Scroll to explore the 3D instrument ↓
-          </div>
-        </div>
-      </section>
-
-      <!-- ACT 2: Top-Down Nadir Radar + Exploded 24 Petals -->
-      <section id="act-nadir" class="act-section">
-        <div class="max-w-[680px]">
-          <h2 class="act-headline">
-            <span class="act-word">Zero</span>{' '}
-            <span class="act-word">RMW.</span>{' '}
-            <span class="act-word">Bounded</span>{' '}
-            <span class="act-word">O(1).</span>
-          </h2>
-          <p class="text-base text-[var(--ink-soft)] mt-5 max-w-[44ch] m-0">
-            Eight pools, twenty-four cache-line-isolated 16 KiB petals. Single-owner pipelines trade seven <code>LOCK CMPXCHG</code> instructions for plain acquire/release.
-          </p>
-        </div>
-
-        <div class="stat-naked act-interactive">
-          <div>
-            <div class="stat-num font-mono-tech">22.7 ns</div>
-            <div class="stat-label font-mono-tech">16 KiB PetalSwap p50 (p99.9 29.1 ns)</div>
-          </div>
-          <div>
-            <div class="stat-num font-mono-tech">0</div>
-            <div class="stat-label font-mono-tech">RMW instructions in SpscTulipSupervisor</div>
-          </div>
-          <div>
-            <div class="stat-num font-mono-tech">16.9×</div>
-            <div class="stat-label font-mono-tech">Tighter p99.9 tail vs. mimalloc v3.7.2</div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ACT 3: Polaris Ivory Polarity Flip (SHM Zero-Copy IPC) -->
-      <section id="act-ivory" class="act-section">
-        <div class="max-w-[680px]">
-          <h2 class="act-headline">
-            <span class="act-word">Sub-microsecond</span>{' '}
-            <span class="act-word">IPC.</span>
-          </h2>
-          <p class="text-base text-[var(--ink-soft)] mt-5 max-w-[46ch] m-0">
-            Measured on Ubuntu 24.04 CI with zero synthetic delays. Direct shared-memory rings bypass serialization and allocator stalls completely.
-          </p>
-        </div>
-
-        <div class="flex flex-wrap items-end justify-between gap-8 act-interactive">
-          <div class="stat-naked">
-            <div>
-              <div class="stat-num font-mono-tech" style="color: var(--accent);">321 ns</div>
-              <div class="stat-label font-mono-tech">Octulip SHM Zero-Copy p50 (0 allocs)</div>
-            </div>
-            <div>
-              <div class="stat-num font-mono-tech">1,252 ns</div>
-              <div class="stat-label font-mono-tech">iceoryx2 v0.11.0 p50 (3.9× slower)</div>
-            </div>
-            <div>
-              <div class="stat-num font-mono-tech">35.6 µs</div>
-              <div class="stat-label font-mono-tech">ROS 2 rmw_fastrtps_cpp p50 (110.8×)</div>
-            </div>
-          </div>
-
-          <button type="button" class="hud-cta" data-open-drawer="benchmarks">
-            Open Latency Lab →
-          </button>
-        </div>
-      </section>
-
-      <!-- ACT 4: Obsidian Storm Return (Chaos Isolation) -->
-      <section id="act-chaos" class="act-section">
-        <div class="max-w-[680px]">
-          <h2 class="act-headline">
-            <span class="act-word">Built</span>{' '}
-            <span class="act-word">to</span>{' '}
-            <span class="act-word">survive</span>{' '}
-            <span class="act-word">contention.</span>
-          </h2>
-          <p class="text-base text-[var(--ink-soft)] mt-5 max-w-[46ch] m-0">
-            Under Core-4 allocator churn, Core-2 pinned control loops hold deterministic tail bounds while symmetric mutex baselines drift sharply outward.
-          </p>
-        </div>
-
-        <div class="flex flex-wrap items-end justify-between gap-8 act-interactive">
-          <div class="stat-naked">
-            <div>
-              <div class="stat-num font-mono-tech" style="color: var(--accent);">400 ns</div>
-              <div class="stat-label font-mono-tech">Octulip CHURN p50 (p99 4.7 µs)</div>
-            </div>
-            <div>
-              <div class="stat-num font-mono-tech">2.98×</div>
-              <div class="stat-label font-mono-tech">Tighter p99 tail vs. Ghost Baseline</div>
-            </div>
-          </div>
-
-          <button type="button" class="hud-cta hud-cta-ghost" data-open-drawer="genmc">
-            Inspect GenMC Bug →
-          </button>
-        </div>
-      </section>
-
-      <!-- ACT 5: Formal Verification Monolith -->
-      <section id="act-proof" class="act-section">
-        <div class="max-w-[700px]">
-          <h2 class="act-headline">
-            <span class="act-word">Proved,</span>{' '}
-            <span class="act-word">not</span>{' '}
-            <span class="act-word">hoped</span>{' '}
-            <span class="act-word">for.</span>
-          </h2>
-          <p class="text-base text-[var(--ink-soft)] mt-5 max-w-[48ch] m-0">
-            GenMC v0.20.0 caught a real C++20/RC11 release-sequence violation (<code>P0982R1</code>) in 10 executions. Every hot path is checked by Clang 20 RTSan with a negative malloc trap.
-          </p>
-        </div>
-
-        <div class="flex flex-wrap items-end justify-between gap-8 act-interactive">
-          <div class="stat-naked">
-            <div>
-              <div class="stat-num font-mono-tech">{leanOpen}</div>
-              <div class="stat-label font-mono-tech">Lean 4 open-core theorems (0 sorry)</div>
-            </div>
-            <div>
-              <div class="stat-num font-mono-tech">7</div>
-              <div class="stat-label font-mono-tech">TLA+/TLC2 specs (incl. ChaseLevBuggy)</div>
-            </div>
-            <div>
-              <div class="stat-num font-mono-tech">A/A/A</div>
-              <div class="stat-label font-mono-tech">SonarCloud · 0 Bugs · 0 BLOCKER</div>
-            </div>
-          </div>
-
-          <button type="button" class="hud-cta" data-open-drawer="proofs">
-            Explore Proof Manifest →
-          </button>
-        </div>
-      </section>
-
-      <!-- ACT 6: Final Command Deck & Licensing -->
-      <section id="act-launch" class="act-section justify-end gap-10">
-        <div class="max-w-[680px] space-y-5 act-interactive">
-          <h2 class="act-headline">
-            <span class="act-word is-lit">Ship</span>{' '}
-            <span class="act-word is-lit">deterministic</span>{' '}
-            <span class="act-word is-lit">systems.</span>
-          </h2>
-          <p class="text-base text-[var(--ink-soft)] m-0 max-w-[48ch]">
-            Open-core under <strong>GNU AGPLv3</strong> with MCAP, Perfetto, and Arrow C Data Interface exporters. Commercial Dev/OEM, Air-Gapped LTS, and Verification Evidence Packs available.
-          </p>
-          <div class="flex flex-wrap gap-3 pt-1">
-            <a
-              href="https://github.com/Fabulous-Samurai/octulip-core/releases/tag/v2.6.0"
-              class="hud-cta"
-            >
-              Download v2.6.0 →
-            </a>
-            <button type="button" class="hud-cta hud-cta-ghost" data-open-drawer="quickstart">
-              60s Quickstart
-            </button>
-            <button type="button" class="hud-cta hud-cta-ghost" data-open-drawer="licensing">
-              Commercial License
-            </button>
-          </div>
-          <div class="font-mono-tech text-xs text-[var(--ink-muted)] pt-3">
-            Copyright © 2026–2027 Efe Sevil · 152120231067@ogrenci.ogu.edu.tr · @Fabulous-Samurai
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <script>
-      import gsap from 'gsap';
-      import { ScrollTrigger } from 'gsap/ScrollTrigger';
-      import Lenis from 'lenis';
-
-      gsap.registerPlugin(ScrollTrigger);
-
-      // Wire static act CTA buttons to ExperienceShell inspection drawer
-      document.querySelectorAll('[data-open-drawer]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const tab = btn.getAttribute('data-open-drawer');
-          window.dispatchEvent(new CustomEvent('octulip:open-drawer', { detail: tab }));
-        });
-      });
-
-      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (reduced) {
-        document.querySelectorAll('.act-word').forEach((w) => w.classList.add('is-lit'));
-      } else {
-        const lenis = new Lenis({ autoRaf: false, lerp: 0.085 });
-        lenis.on('scroll', ScrollTrigger.update);
-        gsap.ticker.add((time) => {
-          lenis.raf(time * 1000);
-        });
-        gsap.ticker.lagSmoothing(0);
-
-        // Word-by-word scroll reveal opacity (Pivot Maritime DNA)
-        document.querySelectorAll('.act-section').forEach((sec) => {
-          const words = sec.querySelectorAll('.act-word');
-          if (!words.length) return;
-          ScrollTrigger.create({
-            trigger: sec,
-            start: 'top 78%',
-            end: 'top 18%',
-            scrub: true,
-            onUpdate: (self) => {
-              const litCount = Math.ceil(self.progress * words.length);
-              words.forEach((w, i) => {
-                w.classList.toggle('is-lit', i < litCount);
-              });
-            },
-          });
-        });
-      }
-    </script>
+  <body class="bg-[#0B0D12] text-[#F4F4F2]">
+    <a href="#spatial-panel" class="skip-link">Skip to content</a>
+    <SpatialShowcase
+      client:load
+      leanOpen={leanOpen}
+      leanModules={leanModules}
+      tlaCount={tlaCount}
+      genmcCount={genmcCount}
+      rtsanCount={rtsanCount}
+    />
   </body>
 </html>
-

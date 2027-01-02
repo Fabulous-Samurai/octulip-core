@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="og-title og-desc">
+  <title id="og-title">Octulip Core v2.6.0 — Deterministic C++26 Memory &amp; Zero-Copy IPC</title>
+  <desc id="og-desc">Triple-buffered Tulip Memory Architecture on Q3 hypercube, verified with Lean 4, TLA+/TLC2, and GenMC RC11.</desc>
+  <defs>
+    <radialGradient id="studioGlow" cx="76%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#002FA7" stop-opacity="0.32" />
+      <stop offset="55%" stop-color="#12161E" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#0B0D12" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#002FA7" />
+      <stop offset="100%" stop-color="#7FA3FF" />
+    </linearGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#1E2533" stroke-width="1" />
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="630" fill="#0B0D12" />
+  <rect width="1200" height="630" fill="url(#grid)" opacity="0.55" />
+  <rect width="1200" height="630" fill="url(#studioGlow)" />
+
+  <!-- Top Accent Rule -->
+  <rect x="0" y="0" width="1200" height="6" fill="url(#accentBar)" />
+
+  <!-- Right-side Q3 Hypercube & 24-Petal Instrument Schematic -->
+  <g transform="translate(895, 295)" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="0" cy="145" rx="185" ry="30" fill="#002FA7" opacity="0.18" />
+    <circle cx="0" cy="0" r="165" fill="none" stroke="#272E3D" stroke-width="1.5" stroke-dasharray="4 6" />
+    <circle cx="0" cy="0" r="118" fill="none" stroke="#5C6678" stroke-width="1" opacity="0.65" />
+
+    <!-- Q3 Outer & Inner cube edges -->
+    <g stroke="#7FA3FF" stroke-width="1.6" opacity="0.72" fill="none">
+      <polygon points="-96,-96 96,-96 96,96 -96,96" />
+      <polygon points="-46,-46 46,-46 46,46 -46,46" stroke="#47CD89" opacity="0.82" />
+      <line x1="-96" y1="-96" x2="-46" y2="-46" />
+      <line x1="96" y1="-96" x2="46" y2="-46" />
+      <line x1="96" y1="96" x2="46" y2="46" />
+      <line x1="-96" y1="96" x2="-46" y2="46" />
+    </g>
+
+    <!-- 8 Pool Vertices with 3 Triple-Buffered Petal Blades -->
+    <g fill="#12161E" stroke="#C9CED8" stroke-width="1.5">
+      <g transform="translate(-96,-96)">
+        <rect x="-14" y="-10" width="28" height="20" rx="2" />
+        <line x1="-10" y1="0" x2="10" y2="0" stroke="#7FA3FF" stroke-width="2" />
+      </g>
+      <g transform="translate(96,-96)">
+        <rect x="-14" y="-10" width="28" height="20" rx="2" />
+        <line x1="-10" y1="0" x2="10" y2="0" stroke="#47CD89" stroke-width="2" />
+      </g>
+      <g transform="translate(96,96)">
+        <rect x="-14" y="-10" width="28" height="20" rx="2" />
+        <line x1="-10" y1="0" x2="10" y2="0" stroke="#7FA3FF" stroke-width="2" />
+      </g>
+      <g transform="translate(-96,96)">
+        <rect x="-14" y="-10" width="28" height="20" rx="2" />
+        <line x1="-10" y1="0" x2="10" y2="0" stroke="#F2A65A" stroke-width="2" />
+      </g>
+      <g transform="translate(-46,-46)">
+        <rect x="-12" y="-9" width="24" height="18" rx="2" />
+        <line x1="-8" y1="0" x2="8" y2="0" stroke="#47CD89" stroke-width="2" />
+      </g>
+      <g transform="translate(46,-46)">
+        <rect x="-12" y="-9" width="24" height="18" rx="2" />
+        <line x1="-8" y1="0" x2="8" y2="0" stroke="#7FA3FF" stroke-width="2" />
+      </g>
+      <g transform="translate(46,46)">
+        <rect x="-12" y="-9" width="24" height="18" rx="2" />
+        <line x1="-8" y1="0" x2="8" y2="0" stroke="#7FA3FF" stroke-width="2" />
+      </g>
+      <g transform="translate(-46,46)">
+        <rect x="-12" y="-9" width="24" height="18" rx="2" />
+        <line x1="-8" y1="0" x2="8" y2="0" stroke="#47CD89" stroke-width="2" />
+      </g>
+    </g>
+
+    <circle cx="0" cy="0" r="14" fill="#002FA7" stroke="#F4F4F2" stroke-width="2" />
+    <text x="0" y="196" text-anchor="middle" fill="#969EAE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" letter-spacing="1.8">Q3 · 8 POOLS · 24 × 16 KiB PETALS</text>
+  </g>
+
+  <!-- Left Editorial Monograph Content -->
+  <g transform="translate(72, 92)">
+    <rect x="0" y="0" width="224" height="32" rx="2" fill="#12161E" stroke="#5C6678" stroke-width="1" />
+    <circle cx="16" cy="16" r="4.5" fill="#47CD89" />
+    <text x="30" y="21" fill="#C9CED8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" letter-spacing="1">OCTULIP CORE · v2.6.0</text>
+
+    <text x="0" y="114" fill="#F4F4F2" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="52" font-weight="700" letter-spacing="-1.2">Deterministic C++26</text>
+    <text x="0" y="172" fill="#F4F4F2" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="52" font-weight="700" letter-spacing="-1.2">Memory &amp; Zero-Copy</text>
+    <text x="0" y="230" fill="#7FA3FF" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="52" font-weight="700" letter-spacing="-1.2">IPC Runtime.</text>
+
+    <text x="0" y="286" fill="#C9CED8" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="21">
+      Triple-buffered Tulip Memory Architecture on Q3 hypercube.
+    </text>
+    <text x="0" y="316" fill="#969EAE" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="19">
+      Verified with Lean 4, TLA+/TLC2, GenMC RC11, and Clang 20 RTSan.
+    </text>
+
+    <!-- KPI Strip -->
+    <g transform="translate(0, 384)">
+      <line x1="0" y1="-22" x2="640" y2="-22" stroke="#272E3D" stroke-width="1" />
+      <g transform="translate(0, 0)">
+        <text x="0" y="12" fill="#F4F4F2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="28" font-weight="600">22.7 ns</text>
+        <text x="0" y="36" fill="#969EAE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" letter-spacing="0.8">PETALSWAP P50</text>
+      </g>
+      <g transform="translate(158, 0)">
+        <text x="0" y="12" fill="#F4F4F2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="28" font-weight="600">321 ns</text>
+        <text x="0" y="36" fill="#969EAE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" letter-spacing="0.8">SHM IPC P50</text>
+      </g>
+      <g transform="translate(310, 0)">
+        <text x="0" y="12" fill="#F4F4F2" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="28" font-weight="600">68</text>
+        <text x="0" y="36" fill="#969EAE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" letter-spacing="0.8">LEAN 4 OPEN-CORE</text>
+      </g>
+      <g transform="translate(468, 0)">
+        <text x="0" y="12" fill="#47CD89" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="28" font-weight="600">OK · 95.5%</text>
+        <text x="0" y="36" fill="#969EAE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" letter-spacing="0.8">SONARCLOUD GATE</text>
+      </g>
+    </g>
+  </g>
+</svg>
