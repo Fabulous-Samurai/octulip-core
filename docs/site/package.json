@@ -16,7 +16,7 @@
     "@fontsource/ibm-plex-mono": "^5.2.5",
     "@fontsource/ibm-plex-sans": "^5.2.5",
     "@tailwindcss/vite": "^4.1.0",
-    "astro": "^5.7.0",
+    "astro": "^7.4.7",
     "d3-scale": "^4.0.2",
     "gsap": "^3.13.0",
     "lucide-react": "^0.511.0",
